@@ -23,6 +23,12 @@
   let importText = $state("");
   let importError = $state<string | null>(null);
 
+  // Settings › Connection's last step ("Go to Add Device") lands here.
+  let addCard = $state<HTMLElement>();
+  $effect(() => {
+    if (addCard && /[?&]add\b/.test(location.hash)) addCard.scrollIntoView({ block: "start", behavior: "smooth" });
+  });
+
   async function test(d: DeviceRecord) {
     testing = d.id;
     delete errors[d.id];
@@ -121,7 +127,7 @@
     <p class="muted intro">{t("devices.none")}</p>
   {/if}
 
-  <section class="card add">
+  <section class="card add" bind:this={addCard}>
     <h2>{t("devices.add")}</h2>
     <div class="actions">
       <button class="button" class:secondary={adding !== "pair"} type="button" onclick={() => (adding = adding === "pair" ? null : "pair")}>
