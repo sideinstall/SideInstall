@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/siw-net", "crates/siw-engine", "relay/relay-config"]
+members = [
+  "crates/siw-net",
+  "crates/siw-http",
+  "crates/siw-apple",
+  "crates/siw-sign",
+  "crates/siw-engine",
+]
 
 [workspace.package]
 version = "0.0.1"

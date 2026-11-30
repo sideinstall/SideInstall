@@ -4,7 +4,9 @@
 
 - 名稱：Sideinstall Web（2026-11-30）。程式裡的 `siw-` 前綴沿用。
 - 授權：MIT（2026-11-30）。網頁內 anisette 的模擬器模組因為 unicorn 是 GPLv2，放在另一個 repo。
-- Repo（GitHub 組織 `sideinstall`）：[SideInstall](https://github.com/sideinstall/SideInstall) 放原始碼（網頁、engine、relay、工具、文件）；[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) 放建置好的網站（先在本機 `scripts/publish-site.sh` 建置、複製後 push，之後再改成 GitHub Actions）；[AnisetteEngine](https://github.com/sideinstall/AnisetteEngine) 放網頁內 anisette 模組（GPLv2，S5 暫停中）。relay 先留在 SideInstall 裡，iOS 版上架前再拆出去。
+- Repo（GitHub 組織 `sideinstall`）：[SideInstall](https://github.com/sideinstall/SideInstall) 放原始碼（網頁、engine、工具、文件）；[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) 放建置好的網站（先在本機 `scripts/publish-site.sh` 建置、複製後 push，之後再改成 GitHub Actions）；[AnisetteEngine](https://github.com/sideinstall/AnisetteEngine) 放網頁內 anisette 模組（GPLv2，S5 暫停中）。2026-11-30 再加兩條：
+  - [WISPProxy](https://github.com/sideinstall/WISPProxy)：通用的 Wisp proxy（模式 B），放在任何 iPhone 連得到、又能上網的網路上（家裡的 Linux、VM、VPS、tailnet）。原本在 SideInstall 的 `relay/` 都搬過去。
+  - mDNS relay（配對小幫手）沒有自己的 repo，放在網站 repo，只有 `pair-helper.sh` 和 `pair-helper.swift` 兩個檔案，必須跟 iPhone 在同一個 L2 網路。
 - 網頁也做配對（「取得 pairing file」分頁，2026-11-30 決定，取代原本「網頁不做配對」的決定）：區網裡要有一台電腦或 VM 跑一行指令，負責廣播 mDNS 和轉送一條連線，其他都在網頁裡（[architecture.md](architecture.md) 第 5.4 節）。
 - 主要路線只依賴 Apple 內建 App 加 VPN 類 App。rootshell、iSH 這類會執行程式碼的 App 只當備案。
 - 連線方式：
@@ -21,7 +23,7 @@
   - Apple 流量在 Worker 裡攔截 `fetch`，改走 Wisp，在網頁裡做 TLS。不用會解開 TLS 的 CORS 代理。
   - UI 用 Svelte 5，依視窗寬度切換手機、平板、電腦的版面（[code-architecture.md](code-architecture.md) 第 10 節）。
 - anisette 是一個設定：填 anisette 伺服器的網址（預設 `new.ani.sidestore.io`），或選「在本機算」再填 Apple 函式庫和模擬器的網址（預設分別是 Apple 自己的 APK 和我們 fork 的模擬器）。「在本機算」目前標成不能用。
-- relay 內建一份給本專案用的放行範本（`sideinstall`），用編譯選項控制，預設帶；iOS 上架版不帶（[wisp-relay.md](wisp-relay.md) 第 6 節）。
+- WISPProxy 內建一份給本專案用的放行範本（`sideinstall`），用 build tag 控制，預設帶（`-tags no_sideinstall_template` 拿掉）；以後 iOS 上架版的 relay 不帶。
 
 ## 待決定
 
@@ -37,6 +39,8 @@
 ## 里程碑
 
 每個里程碑都要先達到「完成條件」才往下做。
+
+2026-11-30：M0–M3、M5、M6 和 M4 的 tailscale-web 部分，程式都先寫好了，接下來逐一在真機、真 Apple ID 上除錯，對完成條件。還沒寫的是 M4 的串流簽署和續傳、大檔案提醒，以及 M7。進度見 [code-architecture.md](code-architecture.md) 第 14 節。
 
 ### M0 骨架和裝置路線
 
@@ -78,8 +82,8 @@
 
 ### M5 模式 B：Go 原型
 
-- 用 tsnet 寫 relay：`ListenTLS`、`Dial`、Wisp V2 驗證、設定檔白名單（tailnet 用 IP、網際網路用網域）、HTTP API（status、peers、speedtest）、設定連結和 QR code。
-- relay 不含本專案專用的邏輯；Apple 主機清單只放在內建的 `sideinstall` 範本裡，用 build tag 控制。設定檔格式和 `relay/relay-config` 一樣。
+- [WISPProxy](https://github.com/sideinstall/WISPProxy)（Go、tsnet）。已寫好：Wisp v1／v2、設定檔白名單（tailnet 用 IP、網際網路用網域）、`--acme`、`--tailnet`、`--tls-cert`、反向代理後面、`--dev`、`/api/status`。還沒做：Wisp v2 的密碼驗證、HTTP API 的 peers 和 speedtest、設定連結和 QR code。
+- relay 不含本專案專用的邏輯；Apple 主機清單只放在內建的 `sideinstall` 範本裡，用 build tag 控制。設定檔格式和 WISPProxy 裡的 Rust 版 `relay-config` 一樣。
 - **完成條件**：relay 跑在 Mac 或 VPS 上，iPhone 的 Safari 經由 relay 完成安裝，並量到直連時的速度。
 
 ### M6 來源和更新

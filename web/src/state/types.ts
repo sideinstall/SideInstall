@@ -1,0 +1,137 @@
+// The app's persistent state (docs/code-architecture.md §6). Everything the
+// user would lose by clearing site data lives here, and the export file is
+// exactly this object. Secret fields are marked; the vault encrypts the
+// whole state at rest once a passphrase is set.
+//
+// CONTRACT: the UI, the state store and the engine calls all use these
+// shapes. Add fields freely; renaming or removing one needs a migration in
+// state/store.ts.
+
+import type { SettingsV1 } from "./settings";
+
+export type ConnectionMode = "dev" | "wisp" | "tailscale";
+
+export interface ConnectionSettings {
+  mode: ConnectionMode;
+  /** "dev": the local Wisp relay in dev mode (WISPProxy: wispproxy --dev), e.g. ws://192.168.1.10:8790/wisp/ */
+  devUrl: string;
+  /** "wisp": a Wisp relay (Mode B), e.g. wss://relay.tailnet-name.ts.net/wisp/ */
+  wispUrl: string;
+  /** "tailscale": Mode A. */
+  tailscale: {
+    /** Control server; empty = Tailscale's. */
+    controlUrl: string;
+    /** Exit node or subnet router that reaches the iPhone's LAN; empty = none. */
+    exitNode: string;
+    /** Node state from tailscale-web (secret: it holds the node key). */
+    nodeState?: Record<string, string>;
+  };
+}
+
+export interface DeviceRecord {
+  /** The iPhone's UDID when known, else the pairing file's identifier. */
+  id: string;
+  name: string;
+  model: string;
+  udid: string;
+  /** Last address that worked: LAN IP or tailnet IP. */
+  host: string;
+  /** Last RemotePairing port that answered (usually 49152). */
+  pairingPort: number;
+  /** RPPairing plist, base64. SECRET. */
+  pairingFile: string;
+  /** Our host's altIRK from pairing (base64), to re-advertise later. SECRET. */
+  hostAltIrk?: string;
+  /** iOS 27.2+ wants one RemoteXPC host UUID per host install. */
+  hostUuid: string;
+  addedAt: string;
+}
+
+export interface CertificateRecord {
+  serial: string;
+  /** RFC 3339. */
+  expires: string;
+  machineName: string;
+  /** PKCS#12 with the private key, base64, password `p12Password`. SECRET. */
+  p12: string;
+  p12Password: string;
+}
+
+export interface AppleRecord {
+  email: string;
+  name: string;
+  teamId: string;
+  teamName: string;
+  freeAccount: boolean;
+  /** siw_apple::AppleState as JSON text. SECRET. */
+  engineState: string;
+  certificate: CertificateRecord | null;
+}
+
+export interface AppIdRecord {
+  /** Bundle identifier as installed (with our team suffix). */
+  identifier: string;
+  /** Apple's App ID id, for profiles. */
+  appIdId: string;
+  /** RFC 3339; free accounts' App IDs last 7 days. */
+  expires: string | null;
+}
+
+export type IpaOrigin =
+  | { kind: "url"; url: string }
+  | { kind: "file"; fileName: string }
+  | { kind: "source"; sourceUrl: string; appBundleId: string; versionUrl: string };
+
+export interface AppRecord {
+  /** Installed bundle id (the main App ID's identifier). */
+  bundleId: string;
+  /** The IPA's own main bundle id. */
+  originalBundleId: string;
+  name: string;
+  version: string;
+  deviceId: string;
+  /** Main app first, then the extensions kept. */
+  appIds: AppIdRecord[];
+  removedExtensions: string[];
+  /** RFC 3339: the earliest profile expiry. */
+  expires: string;
+  /** Serial of the certificate it was signed with (profile-only refresh needs it). */
+  certSerial: string;
+  origin: IpaOrigin;
+  /** Small PNG as a data: URL. */
+  icon?: string;
+  installedAt: string;
+  refreshedAt: string;
+  /** Source release track ("stable", "nightly", …) to follow for updates. */
+  channel?: string;
+}
+
+export interface SourceRecord {
+  url: string;
+  name: string;
+  /** RFC 3339 of the last successful fetch. */
+  fetchedAt?: string;
+  /** Last fetched JSON, to show offline. */
+  cache?: unknown;
+}
+
+export interface StateV1 {
+  version: 1;
+  settings: SettingsV1;
+  connection: ConnectionSettings;
+  devices: DeviceRecord[];
+  /** The device installs go to. */
+  currentDeviceId: string | null;
+  apple: AppleRecord | null;
+  /**
+   * siw-apple state from a sign-in that hasn't finished (it holds the
+   * anisette identity a retry must reuse). SECRET.
+   */
+  appleDraft?: string;
+  apps: AppRecord[];
+  sources: SourceRecord[];
+  reminders: {
+    /** Days before expiry for the .ics alarm. */
+    daysBefore: number;
+  };
+}

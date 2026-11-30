@@ -2,12 +2,53 @@
   import Icon from "./lib/Icon.svelte";
   import { t } from "./lib/i18n";
   import { devNav, href, mainNav, parseRoute, type Route } from "./lib/routes";
+  import { engine } from "./engine-client";
+  import { app, initAppState, saveState, unlock } from "./state/app-state.svelte";
+  import { applyConnection } from "./app/actions";
+  import Apps from "./app/Apps.svelte";
+  import Devices from "./app/Devices.svelte";
+  import Install from "./app/Install.svelte";
   import Lab from "./app/Lab.svelte";
-  import Pair from "./app/Pair.svelte";
-  import Placeholder from "./app/Placeholder.svelte";
+  import SecondFactor from "./app/SecondFactor.svelte";
   import Settings from "./app/Settings.svelte";
+  import Sources from "./app/Sources.svelte";
 
   let route = $state<Route>(parseRoute(location.hash));
+  let passphrase = $state("");
+  let unlockError = $state<string | null>(null);
+
+  void initAppState();
+
+  // The worker needs the connection settings; send them again whenever they
+  // change (node state excluded: the worker produced it).
+  const connectionKey = $derived.by(() => {
+    const c = app.state?.connection;
+    if (!c) return "";
+    return JSON.stringify({ ...c, tailscale: { ...c.tailscale, nodeState: undefined } });
+  });
+  $effect(() => {
+    if (connectionKey) void applyConnection();
+  });
+
+  // tailscale-web's node state (holds the node key) is kept in StateV1.
+  $effect(() =>
+    engine.onTailscale((e) => {
+      if (e.nodeState && app.state) {
+        app.state.connection.tailscale.nodeState = e.nodeState;
+        void saveState();
+      }
+    }),
+  );
+
+  async function submitUnlock() {
+    unlockError = null;
+    try {
+      await unlock(passphrase);
+      passphrase = "";
+    } catch (e) {
+      unlockError = e instanceof Error ? e.message : String(e);
+    }
+  }
 
   $effect(() => {
     const onHash = () => (route = parseRoute(location.hash));
@@ -19,6 +60,8 @@
   // A dev page counts as part of Settings for the phone tab bar.
   const tabRoute = $derived<Route>(devNav.some((n) => n.id === route) ? "settings" : route);
 </script>
+
+<SecondFactor />
 
 <div class="shell">
   <nav class="sidebar" aria-label={t("app.name")}>
@@ -51,14 +94,30 @@
       <h1>{t(current.label)}</h1>
     </header>
     <div class="page">
-      {#if route === "lab"}
+      {#if app.status === "loading"}
+        <p class="muted">{t("app.loading")}</p>
+      {:else if app.status === "locked"}
+        <form class="card unlock" onsubmit={(e) => { e.preventDefault(); submitUnlock(); }}>
+          <h2>{t("vault.locked")}</h2>
+          <p class="muted">{t("vault.lockedHint")}</p>
+          <input type="password" bind:value={passphrase} autocomplete="current-password" placeholder={t("vault.passphrase")} />
+          <button class="button" type="submit" disabled={!passphrase}>{t("vault.unlock")}</button>
+          {#if unlockError}<p class="bad">{unlockError}</p>{/if}
+        </form>
+      {:else if app.status === "error" && !app.state}
+        <p class="bad">{app.error?.message ?? t("app.loadError")}</p>
+      {:else if route === "lab"}
         <Lab />
+      {:else if route === "apps"}
+        <Apps />
+      {:else if route === "install"}
+        <Install />
       {:else if route === "devices"}
-        <Pair />
+        <Devices />
+      {:else if route === "sources"}
+        <Sources />
       {:else if route === "settings"}
         <Settings />
-      {:else}
-        <Placeholder />
       {/if}
     </div>
   </main>
@@ -74,6 +133,30 @@
 </div>
 
 <style>
+  .unlock {
+    display: grid;
+    gap: 12px;
+    max-width: 420px;
+  }
+
+  .unlock h2,
+  .unlock p {
+    margin: 0;
+  }
+
+  .unlock input {
+    min-height: var(--tap);
+    padding: 0 12px;
+    border: 1px solid var(--separator);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  .bad {
+    color: var(--danger);
+  }
+
   .shell {
     min-height: 100dvh;
   }

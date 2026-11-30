@@ -1,12 +1,15 @@
 <script lang="ts">
   // Get a pairing file: docs/architecture.md section 5.4. A LAN helper
-  // (public/pair-helper.py) sends the mDNS announcement and passes the
+  // (pair-helper.sh / pair-helper.swift on https://sideinstall.github.io) sends the mDNS announcement and passes the
   // iPhone's connection through; the engine does the pairing itself.
   import { engine, EngineCallError } from "../engine-client";
   import type { PairResult, PairingEvent } from "../engine-client/protocol";
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
   import { pairingStore } from "../state/pairing.svelte";
+  import { addPairedDevice, connectionReady } from "./actions";
+
+  let { onPaired }: { onPaired?: () => void } = $props();
 
   const HOST_NAME = "Sideinstall Web";
   const HELPER_PORT = 50891;
@@ -16,10 +19,9 @@
 
   const isIpv4 = (s: string) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s);
   // Only non-secret fields are remembered.
-  const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as { helperHost?: string; bridgeUrl?: string };
+  const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as { helperHost?: string };
 
   let helperHost = $state(saved.helperHost ?? (isIpv4(location.hostname) ? location.hostname : ""));
-  let bridgeUrl = $state(saved.bridgeUrl ?? `ws://${location.hostname}:8787/tcp`);
   let stage = $state<Stage>("idle");
   let code = $state("");
   let deviceIp = $state("");
@@ -30,12 +32,15 @@
   let video = $state<HTMLVideoElement>();
   let board: PipBoard | undefined;
 
-  const command = `curl -fsSL ${location.origin}${import.meta.env.BASE_URL}pair-helper.py | python3 -`;
+  // The helpers live on the website (sideinstall/sideinstall.github.io), whatever origin this page is on.
+  const HELPERS = "https://sideinstall.github.io";
+  const command = `curl -fsSL ${HELPERS}/pair-helper.sh | sh`;
+  const swiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
-  const canStart = $derived(!running && isIpv4(helperHost.trim()) && bridgeUrl.trim() !== "");
+  const canStart = $derived(!running && isIpv4(helperHost.trim()) && connectionReady());
 
   $effect(() => {
-    localStorage.setItem("siw.pair", JSON.stringify({ helperHost, bridgeUrl }));
+    localStorage.setItem("siw.pair", JSON.stringify({ helperHost }));
   });
 
   $effect(() => {
@@ -88,7 +93,7 @@
   async function run() {
     try {
       const r = await engine.call("pairViaHelper", {
-        bridgeUrl: bridgeUrl.trim(),
+        bridgeUrl: "",
         helperHost: helperHost.trim(),
         helperPort: HELPER_PORT,
         devicePort: DEVICE_PORT,
@@ -102,8 +107,9 @@
         fileName: fileNameFor(r),
         deviceIp: r.deviceIp,
         deviceName: r.device.name,
-        bridgeUrl: bridgeUrl.trim(),
+        bridgeUrl: "",
       };
+      await addPairedDevice(r);
     } catch (e) {
       const err = e instanceof EngineCallError ? e : new EngineCallError({ message: String(e) });
       stage = "failed";
@@ -182,6 +188,12 @@
       </button>
     </div>
     <small class="muted">{t("pair.step1Hint")}</small>
+    <details>
+      <summary>{t("pair.swiftTitle")}</summary>
+      <p class="muted">{t("pair.swiftHint")}</p>
+      <input class="mono" type="text" readonly value={swiftCommand} aria-label={t("pair.swiftTitle")} />
+      <p><a href={`${HELPERS}/pair-helper.swift`} target="_blank" rel="noopener">pair-helper.swift</a> · <a href={`${HELPERS}/pair-helper.sh`} target="_blank" rel="noopener">pair-helper.sh</a></p>
+    </details>
   </section>
 
   <section class="card step">
@@ -199,11 +211,9 @@
       />
       <small class="muted">{t("pair.helperHint")}</small>
     </label>
-    <label>
-      <span>{t("pair.bridge")}</span>
-      <input type="url" bind:value={bridgeUrl} autocomplete="off" spellcheck="false" disabled={running} />
-      <small class="muted">{t("pair.bridgeHint")}</small>
-    </label>
+    {#if !connectionReady()}
+      <p class="warn">{t("pair.needConnection")}</p>
+    {/if}
   </section>
 
   <section class="card step">
@@ -236,7 +246,7 @@
       <p class="muted">{t("pair.resultIp", { ip: result.deviceIp })}</p>
       <div class="actions">
         <button class="button" type="button" onclick={download}>{t("pair.download")}</button>
-        <a class="button secondary" href="#/lab">{t("pair.testIt")}</a>
+        <button class="button secondary" type="button" onclick={() => onPaired?.()}>{t("pair.done")}</button>
       </div>
       <small class="muted">{t("pair.downloadHint")}</small>
     </section>
@@ -284,8 +294,7 @@
     font-size: 0.9rem;
   }
 
-  input[type="text"],
-  input[type="url"] {
+  input[type="text"] {
     width: 100%;
     min-height: var(--tap);
     padding: 0 12px;
@@ -330,10 +339,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
-  }
-
-  .actions a.button {
-    text-decoration: none;
   }
 
   .preview {

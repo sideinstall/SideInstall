@@ -29,7 +29,7 @@ use idevice::remote_pairing::errors::RemotePairingError;
 use idevice::remote_pairing::{PairableHost, PairableHostInfo, RpPairingFile, RpPairingSocket};
 use serde_json::json;
 use siw_net::{Dialer, JsDialer};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wasm_bindgen::prelude::*;
 
 use crate::mdns::{Announcement, TTL};
@@ -40,10 +40,10 @@ use tokio::time::timeout;
 #[cfg(target_arch = "wasm32")]
 use wasmtimer::tokio::timeout;
 
-const LINK_VERSION: u8 = 1;
+pub const LINK_VERSION: u8 = 1;
 /// The model the iPhone shows for this host. A Mac identifier, as idevice and
 /// BariStore use: iOS treats the pairable host as a computer.
-const MODEL: &str = "Mac17,7";
+pub const MODEL: &str = "Mac17,7";
 
 const HELPER_REPLY_SECS: u64 = 10;
 /// From advertising until the iPhone connects: the user walks to Settings.
@@ -52,7 +52,7 @@ const WAIT_DEVICE_SECS: u64 = 10 * 60;
 const PAIR_SECS: u64 = 5 * 60;
 
 /// A non-secret, unique suffix for this pairing's identifier and host label.
-fn unique_suffix() -> String {
+pub fn unique_suffix() -> String {
     #[cfg(target_arch = "wasm32")]
     {
         let part = || (js_sys::Math::random() * 4_294_967_296.0) as u32;
@@ -73,7 +73,7 @@ fn emit(on_event: &js_sys::Function, event: serde_json::Value) {
 }
 
 /// The bytes the page sends right after connecting to the helper.
-fn hello(interface: Ipv4Addr, announce: &[u8], goodbye: &[u8]) -> Vec<u8> {
+pub fn hello(interface: Ipv4Addr, announce: &[u8], goodbye: &[u8]) -> Vec<u8> {
     let mut out = b"SIWH".to_vec();
     out.push(LINK_VERSION);
     out.extend_from_slice(&interface.octets());
@@ -85,7 +85,7 @@ fn hello(interface: Ipv4Addr, announce: &[u8], goodbye: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Debug)]
-enum LinkError {
+pub enum LinkError {
     NotHelper,
     Helper(String),
     Io(std::io::Error),
@@ -102,7 +102,7 @@ impl std::fmt::Display for LinkError {
 }
 
 /// Reads one helper frame: 4-byte tag, u8 length, text.
-async fn read_frame(stream: &mut DuplexStream) -> Result<([u8; 4], String), LinkError> {
+pub async fn read_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Result<([u8; 4], String), LinkError> {
     let mut tag = [0u8; 4];
     stream.read_exact(&mut tag).await.map_err(LinkError::Io)?;
     if !matches!(&tag, b"SIWA" | b"SIWD" | b"SIWE") {

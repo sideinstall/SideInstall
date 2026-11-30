@@ -1,0 +1,291 @@
+<script lang="ts">
+  // Install an IPA from a file, a URL, or a source (#/install?url=…&source=…&bundle=…).
+  import { EngineCallError, errorText } from "../engine-client";
+  import type { AppleCertificate, IpaInfo, ProgressEvent } from "../engine-client/protocol";
+  import ProgressView from "../lib/ProgressView.svelte";
+  import { t } from "../lib/i18n";
+  import { href } from "../lib/routes";
+  import { app } from "../state/app-state.svelte";
+  import type { AppRecord, IpaOrigin } from "../state/types";
+  import { connectionReady, currentDevice, downloadIpa, inspectIpa, installIpa } from "./actions";
+
+  /** Above this, warn: Safari on iPhone may run out of memory signing it in one piece. */
+  const LARGE = 300 * 1024 * 1024;
+
+  const params = new URLSearchParams(location.hash.split("?")[1] ?? "");
+  let url = $state(params.get("url") ?? "");
+  const fromSource = params.get("source");
+  const sourceBundle = params.get("bundle");
+
+  let bytes: Uint8Array | null = null;
+  let origin = $state<IpaOrigin | null>(null);
+  let info = $state<IpaInfo | null>(null);
+  let size = $state(0);
+  let removeExtensions = $state(false);
+  let displayName = $state("");
+  let increasedMemory = $state(false);
+  let busy = $state(false);
+  let progress = $state<ProgressEvent | null>(null);
+  let failure = $state<string | null>(null);
+  let done = $state<AppRecord | null>(null);
+  let certChoice = $state<AppleCertificate[] | null>(null);
+
+  const s = $derived(app.state);
+  const device = $derived(s ? currentDevice() : null);
+  const ready = $derived(!!s && connectionReady() && !!device && !!s.apple);
+  const extensions = $derived(info ? info.bundles.filter((b) => b.kind === "app_extension") : []);
+
+  async function load(b: Uint8Array, o: IpaOrigin) {
+    failure = null;
+    done = null;
+    info = null;
+    bytes = b;
+    size = b.length;
+    origin = o;
+    try {
+      info = await inspectIpa(b);
+      displayName = "";
+    } catch (e) {
+      failure = errorText(e);
+      bytes = null;
+    }
+  }
+
+  async function onFile(ev: Event) {
+    const file = (ev.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    busy = true;
+    try {
+      await load(new Uint8Array(await file.arrayBuffer()), { kind: "file", fileName: file.name });
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function fetchUrl() {
+    if (!url.trim()) return;
+    busy = true;
+    progress = null;
+    failure = null;
+    try {
+      const b = await downloadIpa(url.trim(), (e) => (progress = e));
+      const o: IpaOrigin =
+        fromSource && sourceBundle
+          ? { kind: "source", sourceUrl: fromSource, appBundleId: sourceBundle, versionUrl: url.trim() }
+          : { kind: "url", url: url.trim() };
+      await load(b, o);
+    } catch (e) {
+      failure = errorText(e);
+    } finally {
+      busy = false;
+      progress = null;
+    }
+  }
+
+  async function install(revokeSerial: string | null = null) {
+    if (!bytes || !origin) return;
+    busy = true;
+    failure = null;
+    certChoice = null;
+    progress = null;
+    // The engine takes the buffer; keep a copy in case Apple asks to revoke and we retry.
+    const copy = bytes.slice();
+    try {
+      done = await installIpa(
+        copy,
+        origin,
+        { removeExtensions, displayName: displayName.trim() || null, increasedMemory, revokeSerial },
+        (e) => (progress = e),
+      );
+      bytes = null;
+      info = null;
+    } catch (e) {
+      if (e instanceof EngineCallError && e.step === "certificate" && e.certificates) {
+        certChoice = JSON.parse(e.certificates) as AppleCertificate[];
+      }
+      failure = errorText(e);
+    } finally {
+      busy = false;
+      progress = null;
+    }
+  }
+
+  if (params.get("url")) void fetchUrl();
+</script>
+
+<div class="page-install">
+  {#if !ready}
+    <p class="card warn-card">{t("install.notReady")} <a href={href("apps")}>{t("install.seeSetup")}</a></p>
+  {/if}
+
+  <section class="card step">
+    <h2>{t("install.choose")}</h2>
+    <label>
+      <span>{t("install.file")}</span>
+      <input type="file" accept=".ipa,application/octet-stream" onchange={onFile} disabled={busy} />
+    </label>
+    <form class="url" onsubmit={(e) => { e.preventDefault(); fetchUrl(); }}>
+      <label>
+        <span>{t("install.url")}</span>
+        <input type="url" bind:value={url} placeholder="https://…/App.ipa" autocomplete="off" spellcheck="false" disabled={busy} />
+      </label>
+      <button class="button secondary" type="submit" disabled={busy || !url.trim()}>{t("install.download")}</button>
+    </form>
+    {#if busy && !info}
+      <ProgressView event={progress} />
+    {/if}
+  </section>
+
+  {#if info}
+    <section class="card step">
+      <div class="app-head">
+        {#if info.icon}<img src={info.icon} alt="" width="64" height="64" />{/if}
+        <div>
+          <h2>{info.name}</h2>
+          <p class="muted">{info.short_version} · {info.bundles[0]?.bundle_id} · {(size / 1e6).toFixed(1)} MB</p>
+          {#if info.min_os}<p class="muted">{t("install.minOs", { v: info.min_os })}</p>{/if}
+        </div>
+      </div>
+      {#if size > LARGE}
+        <p class="warn">{t("install.large")}</p>
+      {/if}
+      {#if extensions.length}
+        <label class="check">
+          <input type="checkbox" bind:checked={removeExtensions} disabled={busy} />
+          <span>{t("install.removeExtensions", { n: extensions.length })}</span>
+        </label>
+      {/if}
+      <label class="check">
+        <input type="checkbox" bind:checked={increasedMemory} disabled={busy} />
+        <span>{t("install.increasedMemory")}</span>
+      </label>
+      <label>
+        <span>{t("install.displayName")}</span>
+        <input type="text" bind:value={displayName} placeholder={info.name} disabled={busy} />
+      </label>
+      {#if s?.apple?.freeAccount}
+        <p class="muted small">{t("install.freeLimits")}</p>
+      {/if}
+      <button class="button" type="button" disabled={!ready || busy} onclick={() => install()}>
+        {t("install.install", { device: device?.name ?? "iPhone" })}
+      </button>
+      {#if busy}
+        <ProgressView event={progress} />
+      {/if}
+    </section>
+  {/if}
+
+  {#if certChoice}
+    <section class="card step">
+      <h2>{t("install.certLimit")}</h2>
+      <p class="muted">{t("install.certLimitHint")}</p>
+      {#each certChoice as c (c.serial)}
+        <button class="button secondary" type="button" disabled={busy} onclick={() => install(c.serial)}>
+          {t("install.revoke", { name: c.machine_name || c.name, expires: c.expires ?? "?" })}
+        </button>
+      {/each}
+    </section>
+  {/if}
+
+  {#if failure}
+    <p class="card bad" aria-live="polite">{failure}</p>
+  {/if}
+
+  {#if done}
+    <section class="card step" aria-live="polite">
+      <h2 class="ok">{t("install.done", { name: done.name })}</h2>
+      <a class="button" href={href("apps")}>{t("install.toApps")}</a>
+    </section>
+  {/if}
+</div>
+
+<style>
+  .page-install {
+    display: grid;
+    gap: 16px;
+    max-width: var(--content-max);
+  }
+
+  .step {
+    display: grid;
+    gap: 12px;
+  }
+
+  h2,
+  p {
+    margin: 0;
+  }
+
+  label {
+    display: grid;
+    gap: 6px;
+  }
+
+  label > span {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  input[type="url"],
+  input[type="text"] {
+    width: 100%;
+    min-height: var(--tap);
+    padding: 0 12px;
+    border: 1px solid var(--separator);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+
+  .url {
+    display: grid;
+    gap: 8px;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--tap);
+  }
+
+  .check input {
+    width: 22px;
+    height: 22px;
+  }
+
+  .check span {
+    font-weight: 400;
+  }
+
+  .app-head {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+
+  .app-head img {
+    border-radius: 14px;
+  }
+
+  .small {
+    font-size: 0.85rem;
+  }
+
+  a.button {
+    text-decoration: none;
+    justify-self: start;
+  }
+
+  .warn-card,
+  .warn {
+    color: var(--warning);
+  }
+
+  .ok {
+    color: var(--success);
+  }
+
+  .bad {
+    color: var(--danger);
+  }
+</style>

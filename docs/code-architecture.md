@@ -52,52 +52,42 @@ flowchart TB
 ```
 SideInstall/
 ├── Cargo.toml                 # Rust workspace
-├── package.json               # pnpm workspace
+├── package.json               # npm workspaces
 ├── crates/
-│   ├── wisp-proto/            # Wisp 協定（自己寫，MIT）：編解碼、客戶端和伺服器的狀態機（sans-IO）
-│   ├── siw-net/               # Dialer trait；Wisp 和 JS 兩種 dialer；給 idevice 用的 ReadWrite 轉接
-│   ├── siw-device/            # idevice 包裝：pairing file、找配對埠、tunnel、AFC、安裝、misagent
-│   ├── siw-apple/             # isideload 包裝：帳號、anisette、憑證、App ID、描述檔
-│   ├── siw-ipa/               # IPA 讀寫：central directory、原樣複製壓縮資料
-│   ├── siw-signer/            # 簽署：M2 先用 isideload，M4 換成串流、可重現的簽署器
-│   └── siw-engine/            # wasm-bindgen 匯出：流程、工作、錯誤碼；pair_host.rs、mdns.rs 是取得 pairing file；examples/fake_iphone.rs 是測試用的假 iPhone
-├── web/                       # Vite + TypeScript
-│   ├── public/pair-helper.py  # 區網小幫手（Python 3，只用標準函式庫）：廣播 mDNS、轉送 iPhone 的連線
+│   ├── siw-net/               # Dialer；把 JS 的連線接成 idevice 用的串流
+│   ├── siw-http/              # HTTP/1.1 + TLS（rustls）+ WebSocket，連線由 JS 提供
+│   ├── siw-apple/             # Apple ID 登入、anisette v3、開發者服務（移植自 BariStore）
+│   ├── siw-sign/              # 讀 IPA、簽署、CSR、PKCS#12（移植自 BariStore）
+│   └── siw-engine/            # wasm-bindgen 匯出：配對、裝置工作階段、安裝和續簽流程；examples/fake_iphone.rs 是測試用的假 iPhone
+├── web/                       # Vite + TypeScript + Svelte 5
 │   └── src/
-│       ├── app/               # UI
-│       ├── state/             # 狀態格式、版本遷移、localStorage
-│       ├── vault/             # 金鑰推導（PRF、PBKDF2）
-│       ├── engine-client/     # 給 UI 用的 RPC
-│       ├── worker/            # Worker 進入點、dialer、fetch 攔截、OPFS、IndexedDB
-│       ├── sources/           # 來源 JSON、版本比對
-│       └── reminders/         # .ics、捷徑連結
-├── relay/                     # 通用 relay，不依賴任何 siw-* crate
-│   ├── relay-config/          # 設定檔：解析、檢查、範本展開、放行判斷（已寫好）
-│   ├── templates/             # 內建範本，各自用編譯選項控制；sideinstall.toml 給本專案用
-│   ├── go-proto/              # M5：tsnet 原型
-│   ├── relay-core/            # M7：sans-IO 核心
-│   └── relay-cli/             # M7：原生轉接層
+│       ├── app/               # 頁面、actions.ts（每個使用者動作一個函式）
+│       ├── state/             # StateV1（types.ts）、IndexedDB、vault、匯出入、來源、提醒
+│       ├── engine-client/     # 給 UI 用的 RPC（protocol.ts 是合約）
+│       ├── worker/            # Worker 進入點；Wisp、tailscale-web、開發橋接三種 dialer
+│       └── lib/               # 共用元件、i18n、子母畫面小窗
 ├── tools/
 │   ├── dev-bridge/            # 開發用：WebSocket→TCP 橋接；--lan 讓同一個 Wi-Fi 的 iPhone 也能用
 │   └── bg-test/               # Safari 背景執行測試（音訊、子母畫面）
 └── docs/
 ```
 
-- `relay/` 和 `wisp-proto` 不能依賴任何 `siw-*` crate。iOS relay App 要上架前，把它們拆成獨立的 repo，因為上架的 App 要跟本專案無關。
+- relay 已經是獨立的 repo（WISPProxy），不依賴任何 `siw-*` crate；iOS 上架的 relay App 也要從那裡做，跟本專案無關。
 - `siw-*` 是 Sideinstall Web 的縮寫。
 
 ## 4. Rust crates
 
+2026-11-30 改了做法：Apple 登入、簽署和安裝流程不用 isideload，改移植 BariStore（MIT）的實作。它是一支完整、在 iOS 27 真機上驗證過的 Rust 側載程式，而且跟著 Apple 10–11 月的改動更新過（第 8 節的變化表）。isideload 停在 0.5.2，要補的地方太多。Wisp 客戶端改用 TypeScript 寫在 Worker 裡（`web/src/worker/wisp-dialer.ts`），不另做 `wisp-proto` crate。
+
 | crate | 負責 | 主要依賴 |
 |---|---|---|
-| `wisp-proto` | Wisp V1/V2 封包、串流狀態、流量控制（CONTINUE）、CLOSE 原因碼、V2 握手驗證。客戶端和伺服器共用 | 無 |
-| `siw-net` | `Dialer` trait；`WispDialer`（wisp-proto 跑在 JS 的 WebSocket 上）；`JsDialer`（呼叫 JS，給 tailscale-web 用）；把 JS 串流轉成 idevice 的 `ReadWrite` | wisp-proto、wasm-bindgen、wasm-streams |
-| `siw-device` | 解析並檢查 pairing file；找配對埠；配對驗證 → tunnel → RSD；AFC 上傳（含續傳）；installation_proxy；misagent | idevice，features 見下方 |
-| `siw-apple` | GSA 登入、雙重認證、anisette v3、團隊、憑證、App ID、app group、描述檔；把 isideload 的 `SideloadingStorage` 接到 vault | isideload（`wasm` feature） |
-| `siw-ipa` | 讀 central directory；用隨機存取的來源（`File.slice`、OPFS）讀單一檔案；寫 zip 時，沒改過的檔案原樣複製壓縮資料 | — |
-| `siw-signer` | M2：沿用 isideload 的簽署（會把 IPA 整包解開，只適合小檔）。M4：串流簽署 Mach-O、固定簽章時間，讓輸出可以重現 | isideload、apple-codesign-quick |
-| `siw-engine` | 對外的 API；安裝、續簽、更新流程寫成可暫停、可取消的步驟；進度事件；錯誤碼 | 上面全部 |
-| `relay-config` | relay 的設定檔：解析、檢查、展開內建範本、判斷能不能連。範本用 cargo feature 控制，`template-sideinstall` 預設開（[wisp-relay.md](wisp-relay.md) 第 6 節） | serde、toml |
+| `siw-net` | `Dialer`；`JsDialer`（呼叫 JS 的 Wisp、tailscale-web 或開發橋接）；把 JS 串流轉成 idevice 的 `ReadWrite` | wasm-bindgen |
+| `siw-http` | HTTP/1.1 客戶端，TLS 在 WASM 裡自己做（rustls + rustls-rustcrypto，根憑證是 webpki-roots 加 Apple Root CA）；下載串流；WebSocket（anisette v3 的 provisioning） | rustls、tokio-rustls |
+| `siw-apple` | GrandSlam 登入、雙重認證、anisette v3、開發者服務（團隊、裝置、憑證、App ID、app group、描述檔、Increased Memory Limit）。狀態全部放在 `AppleState`，由網頁存進 vault | siw-http |
+| `siw-sign` | 讀 IPA（bundle、權限、圖示）、在記憶體裡重新簽署（CodeDirectory、CMS、CodeResources）、金鑰和 CSR、PKCS#12 | rsa、zip |
+| `siw-engine` | 對外的 API：配對（`pair_host.rs`）、裝置工作階段（`device.rs`：配對驗證、tunnel、RSD、AFC、installation_proxy、misagent、找配對埠）、安裝和續簽流程（`flows.rs`，App ID 命名規則照 BariStore 的 install.rs） | 上面全部、idevice |
+
+relay 是獨立的 repo：[sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)（Go，tsnet；設定檔的 Rust 版 `relay-config` 也在那裡）。`wispproxy --dev` 不用 Tailscale，給開發時在區網用。
 
 idevice（0.1.68，MIT）已經有 `wasm` feature：用 `rustls-rustcrypto` 當純 Rust 的加密後端，`getrandom` 走 Web Crypto，計時器換成 `wasmtimer`；傳輸層由使用者自己提供 `ReadWrite`。我們要開的 features：
 
@@ -108,7 +98,6 @@ idevice = { version = "0.1.68", default-features = false, features = [
 ] }
 ```
 
-isideload（0.5.2，MIT）也有 `wasm` feature，但有兩個問題要處理（第 8 節、第 14 節）。
 
 ## 5. 介面
 
@@ -330,10 +319,10 @@ sequenceDiagram
 | 前端 | Vite + TypeScript + Svelte 5 |
 | Rust → WASM | `wasm32-unknown-unknown`，用 wasm-bindgen；`wasm-pack build --target web` |
 | tailscale-web | 用 npm 套件（MIT）預先建好的檔案，不用自己編 Go。版本要固定，WASM 檔自己放在網站上 |
-| 開發橋接 | S1 用 `tools/dev-bridge/bridge.mjs`：每條 TCP 連線開一個 WebSocket，只綁 127.0.0.1，只放行命令列給的 IP 和 49152–65535。M0 換成 Wisp 伺服器，之後再換成 relay 的開發模式 |
+| 開發橋接 | S1 用 `tools/dev-bridge/bridge.mjs`：每條 TCP 連線開一個 WebSocket，只綁 127.0.0.1，只放行命令列給的 IP 和 49152–65535。其他頁面的「開發用」連線方式改走 WISPProxy 的 `wispproxy --dev`（Wisp，跟模式 B 同一套程式） |
 | 測試 | `cargo test`（原生，用假裝置）；vitest；用 Playwright 的 WebKit 跑端對端測試（跟 Safari 接近，但不完全一樣） |
 | 部署 | 靜態網站（Cloudflare Pages 或 GitHub Pages）。公開的 Wisp 中繼放在子網域的 Cloudflare Worker |
-| relay 範本 | `relay-config` 的 cargo feature `template-sideinstall`，預設開。iOS 上架版用 `--no-default-features`。Go 原型用 build tag `no_sideinstall_template` |
+| relay 範本 | 在 WISPProxy：Go 用 build tag `no_sideinstall_template` 拿掉；Rust 的 `relay-config` 用 cargo feature `template-sideinstall` |
 
 ## 10. UI 版面
 
@@ -398,11 +387,28 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 | S4（M4 前） | isideload 會把 IPA 整包解開；確認串流簽署器的記憶體上限 | 1 GB 的 IPA 在 iPhone Safari 裡簽完不會被系統殺掉 |
 | S5（暫停，等 Apple 重新接受 Android 版的 anisette） | 在網頁裡算 anisette：unicorn（WASM、TCI）跑 Apple 的 `.so`，檔案用 Range 從 Apple 下載 | 開始前先用現成的 Android 版伺服器確認 Apple 又肯發 Xcode token。之後：iPhone Safari 裡完成 provisioning，連續取 10 次 OTP 都成功，並用測試帳號拿到 Xcode token；記下下載量、載入時間、每次 OTP 的時間和記憶體用量 |
 
+### 全部功能進度（2026-11-30）
+
+程式都先寫好了，下面分成「測過」和「還沒在真東西上跑過」。
+
+| 部分 | 寫好的 | 測過的 | 還沒驗證 |
+|---|---|---|---|
+| 配對（M0） | `pairViaHelper`、兩個小幫手、找配對埠（`findPairingPort`）、`DeviceSession`（RSD、列 App、描述檔） | 假 iPhone 到 M4（上一段） | 真 iPhone 的 M5、M6 和之後的連線 |
+| Apple 帳號（M1） | `siw-apple`：GrandSlam 登入、雙重認證（信任裝置、簡訊、語音、重送）、anisette v3、團隊、憑證、App ID、App Group、描述檔 | 單元測試；原生跑過幾個連 Apple 的測試（不登入） | 用測試 Apple ID 真的登入 |
+| 簽署和安裝（M2） | `siw-sign`：IPA 簽署（SHA-1 + SHA-256 CodeDirectory、CMS 加 WWDR 鏈）、CSR、p12；`installApp`、`refreshApp`（只換描述檔） | 單元測試；簽出來的檔案 `codesign` 結構檢查通過 | 裝到真 iPhone、打開、續簽 |
+| 狀態和提醒（M3） | vault、匯出匯入、App 清單和到期倒數、`.ics`、`navigator.storage.persist()` | vitest 67 項 | Safari 上的 IndexedDB、OPFS |
+| 模式 A（M4 的一部分） | tailscale-web 0.1.18 在 Worker 裡跑，節點狀態存進 StateV1，出口節點選單 | 編譯、型別檢查 | 在 Safari 裡登入 Tailscale、經 DERP 連 iPhone |
+| 模式 B（M5） | WISPProxy：`--listen`、`--tls-cert`、`--acme`、`--tailnet`、`--dev` | `go test`、和 Rust `relay-config` 對同一份設定的互通測試 14 項、本機 `--dev` 端對端 | `--acme`、`--tailnet`、iPhone Safari 經 relay 安裝 |
+| 來源（M6） | AltStore／SideStore source、版本比較、更新偵測 | vitest | 真的來源和下載（GitHub Releases 沒有 CORS 時改走 engine） |
+
+還沒寫：M4 的串流簽署和續傳、大檔案提醒（目前 IPA 整包放在記憶體裡簽），M7。
+
 ### 取得 pairing file 進度（2026-11-30）
 
 - [x] engine：`pairViaHelper`（`pair_host.rs`）用 idevice 0.1.68 的 `PairableHost` 跑 pair-setup。idevice 已經有完整的 responder（handshake、SRP 伺服器端、M1–M6、TXT 記錄、authTag），不用自己移植。mDNS 封包（`mdns.rs`）參考 BariStore 的格式（MIT）。
-- [x] 區網小幫手 `web/public/pair-helper.py`、開發橋接的 `--lan --allow-subnet`、「裝置」頁（`Pair.svelte`，配對碼顯示在子母畫面小窗，`lib/pip.ts`）。
+- [x] 區網小幫手（網站 repo 的 `pair-helper.sh` 和 `pair-helper.swift`，取代早期的 `pair-helper.py`）、「裝置」頁（`Pair.svelte`，配對碼顯示在子母畫面小窗，`lib/pip.ts`）。
 - [x] 在 Mac 上用假 iPhone 跑通「網頁 → 橋接 → 小幫手」：macOS 的 mDNSResponder 收得到廣播，名稱、TXT、埠都對（`dns-sd -L`）；SRP 的 M1–M4 用網頁顯示的配對碼成功。
+- [x] 在 Mac 上用假 iPhone 跑通「網頁 → Worker → `wispproxy --dev` → Swift 小幫手」（內建瀏覽器，2026-11-30）；shell 小幫手在 macOS 和 Ubuntu（dash）上也跑到 M4。
 - [ ] 真 iPhone：M5、M6，拿到 pairing file，再用它跑 S1。
 
 注意：

@@ -89,7 +89,7 @@ L3 的細節（WireGuard、TCP/IP 堆疊）都藏在後端裡面，網頁其他�
 
 ### 4.3 模式 B：Wisp relay
 
-給有 VPS、Raspberry Pi、Mac，或之後在 iPhone 上跑 relay 的使用者。規格見 [wisp-relay.md](wisp-relay.md)。
+給有 VPS、Raspberry Pi、Mac，或之後在 iPhone 上跑 relay 的使用者。實作是 [WISPProxy](https://github.com/sideinstall/WISPProxy)，規格見它的 [docs/spec.zh-TW.md](https://github.com/sideinstall/WISPProxy/blob/main/docs/spec.zh-TW.md)。
 
 - relay 是另一個 tailnet 節點，自己拿 `relay名.tailnet.ts.net` 的憑證。Safari 用一般的 `wss://` 連它，經由 iPhone 上 Tailscale App 的 WireGuard，可以直連、不經 DERP。
 - relay 用自己的 tailnet IP 連 iPhone 的 tailnet IP，所以在 iPhone 看來是外部連線。
@@ -110,7 +110,7 @@ iPhone 上自己的 App 當 Wisp 伺服器，完全不經中繼。
 
 Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網頁裡自己做 TLS：
 - 模式 A：用我們的公開 Wisp 中繼（SideImpactor 的做法：Cloudflare Worker，只放行 Apple 主機的 443 埠，禁止直接 IP 和私有 IP）。另一個選項是走 tailnet 的出口節點，iPhone 自己也能當出口節點，但同一支手機上的網頁走它這條路還沒驗證。
-- 模式 B、C：relay 依設定檔的網域白名單代轉。relay 是通用工具，Apple 主機清單只放在 relay 內建的 `sideinstall` 範本裡，用編譯選項決定帶不帶；iOS 上架版不帶（[wisp-relay.md](wisp-relay.md) 第 6 節）。
+- 模式 B、C：relay 依設定檔的網域白名單代轉。relay 是通用工具，Apple 主機清單只放在 relay 內建的 `sideinstall` 範本裡，用編譯選項決定帶不帶；iOS 上架版不帶（WISPProxy 規格第 6 節）。
 
 ### 4.6 第一次設定和診斷
 
@@ -136,7 +136,7 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
    - 每個埠開一條連線（模式 B 是一條 Wisp stream），連上後立刻送出 RPPairing 的第一則 handshake：回 RPPairing 的就是它；被拒（Wisp CLOSE `0x44`）就跳過；連上了但 3 秒內沒回應也跳過。
    - 照 siboot 的參數：同時探測 32 個，連線逾時 2 秒；連續 64 個既不拒絕也沒連上就停。
    - **速度**：siboot 從 Mac 經 Wi-Fi 實測，同時 32 個，16,382 個關閉的埠在 24 秒內全部被拒，沒有被限速。SideInstaller 在 iPhone 上找到 55021 埠，試了 5,869 個，花 9.2 秒。網頁經 relay 探測，每一輪會多一段 Safari 到 relay 的往返：relay 在同一支手機或同一個區網時幾乎沒差；在 VPS 上估計慢 1.5 倍左右（沒量過），把同時探測數加倍就能補回來。
-   - 真的不夠快，再做 relay 的通用探測 API（見 [wisp-relay.md](wisp-relay.md) 第 5 節）。
+   - 真的不夠快，再做 relay 的通用探測 API（見 WISPProxy 規格第 5 節）。
 2. **RPPairing 配對驗證**（pair-verify）：網頁是 host 端。平常只做 pair-verify；pair-setup 只在取得 pairing file 時做（第 5.4 節）。
 3. **建立 TLS-PSK tunnel**，裡面跑 userspace TCP（idevice 的 jktcp）。
 4. **RSD**：取得服務清單和埠號。
@@ -152,11 +152,15 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 
 2026-11-30 決定做進網頁（「取得 pairing file」分頁）。iOS 27 的「設定 › 隱私權與安全性 › 開發者模式 › 與…配對」只列出同一個 Wi-Fi 上廣播 `_remotepairing-pairable-host._tcp` 的主機，而且是 iPhone 主動連到那台主機。Safari 送不了多播，也收不了連入的連線，所以只有這兩件事交給區網裡的一台電腦或 VM，其他都在網頁裡。
 
-- **區網小幫手**（一行指令，不需要裝 Tailscale）：
-  1. 開兩個 TCP 埠：一個給網頁連，一個給 iPhone 連。
-  2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。小幫手每 2 秒廣播一次。Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
-  3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
-- **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 relay；開發時用開發橋接。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
+- **mDNS relay（配對小幫手）**：一定要跟 iPhone 在同一個 L2 網路（同一個 Wi-Fi／區網），多播才到得了。2026-11-30 決定：不另開 repo，放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），只有兩個檔案，複製貼上就能用：
+  - `pair-helper.sh`：POSIX sh 加 socat。給 Linux、橋接網路的 Linux VM、Android Termux、WSL1（WSL2 在 NAT 後面，不行）。用 socat 送出網頁產生的 mDNS 封包。
+  - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。
+  - 流程：
+    1. 開一個 TCP 埠（50891）給網頁連。shell 版另開 50890 給 iPhone 連；Swift 版的埠由系統決定。
+    2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。shell 版每 2 秒廣播一次；Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
+    3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
+  - 兩個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；shell 版也在 Ubuntu 的 dash 下測過。
+- **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
 - **網頁做的事**：產生 host 身分（Ed25519 金鑰、identifier、alt_irk）和配對碼，跑 pair-setup（SRP、TLV8、OPACK、金鑰交換），存成 RPPairing 檔（idevice 的格式，另外存 `peer_*` 欄位）。
 - **使用者在「設定」裡時，網頁要繼續跑**：從使用者的點擊開一個子母畫面小窗（canvas 畫面轉成 `<video>`），上面顯示配對碼和進度。
   - 2026-11-30 在 iOS 27.2 實測（`tools/bg-test`）：開著小窗時，Safari 把網頁當成前景，使用者在「設定」待了 59 秒，計時器、Worker、WebSocket 都照常運作。什麼都不開的話，大約 1 秒就被暫停，WebSocket 也會斷。

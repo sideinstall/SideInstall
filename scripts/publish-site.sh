@@ -25,7 +25,9 @@ cd "$root"
 npm run build
 
 # Replace the previous build; keep the clone's own files.
-find "$site" -mindepth 1 -maxdepth 1 ! -name .git ! -name README.md ! -name CNAME -exec rm -rf {} +
+# pair-helper.sh and pair-helper.swift (the mDNS relays) live only in that repo.
+find "$site" -mindepth 1 -maxdepth 1 ! -name .git ! -name README.md ! -name CNAME \
+  ! -name pair-helper.sh ! -name pair-helper.swift -exec rm -rf {} +
 cp -R web/dist/. "$site/"
 # Serve files as they are (no Jekyll).
 touch "$site/.nojekyll"

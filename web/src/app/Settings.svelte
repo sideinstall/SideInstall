@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from "../lib/Icon.svelte";
   import UrlField from "../lib/UrlField.svelte";
-  import { t } from "../lib/i18n";
+  import { t, type I18nKey } from "../lib/i18n";
   import { devNav, href } from "../lib/routes";
   import {
     APPLE_MUSIC_APK,
@@ -11,24 +11,25 @@
     checkLibraryUrl,
     checkServerUrl,
     libraryUrlKind,
-    loadSettings,
-    saveSettings,
     type AnisetteMode,
   } from "../state/settings";
+  import { app } from "../state/app-state.svelte";
+  import AppleAccount from "./settings/AppleAccount.svelte";
+  import ConnectionSettings from "./settings/ConnectionSettings.svelte";
+  import DataSettings from "./settings/DataSettings.svelte";
 
-  let settings = $state(loadSettings());
-
-  // Saved as typed, like iOS Settings. Consumers check the values again before use.
-  $effect(() => {
-    saveSettings($state.snapshot(settings));
-  });
-
+  // Saved as typed (the store autosaves), like iOS Settings. Consumers check
+  // the values again before use.
   const modes: AnisetteMode[] = ["remote", "local"];
+  const settings = $derived(app.state!.settings);
   const anisette = $derived(settings.anisette);
   const libraryUrl = $derived(anisette.local.libraryUrl.trim());
 </script>
 
 <div class="settings">
+  <ConnectionSettings />
+  <AppleAccount />
+
   <section aria-labelledby="anisette-title">
     <h2 id="anisette-title">{t("anisette.title")}</h2>
     <div class="card group">
@@ -39,7 +40,7 @@
         {#each modes as mode (mode)}
           <label class:selected={anisette.mode === mode}>
             <input type="radio" name="anisette-mode" value={mode} bind:group={settings.anisette.mode} />
-            <span>{t(`anisette.mode.${mode}`)}</span>
+            <span>{t(`anisette.mode.${mode}` as I18nKey)}</span>
           </label>
         {/each}
       </fieldset>
@@ -75,8 +76,9 @@
         <p class="notice">{t("anisette.localNotice")}</p>
       {/if}
     </div>
-    <p class="footnote muted">{t("settings.notUsedYet")}</p>
   </section>
+
+  <DataSettings />
 
   <section aria-labelledby="dev-title">
     <h2 id="dev-title">{t("settings.devTools")}</h2>
@@ -117,10 +119,6 @@
     margin: 0;
   }
 
-  .footnote {
-    margin: 8px 4px 0;
-    font-size: 0.82rem;
-  }
 
   .notice {
     margin: 0;

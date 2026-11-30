@@ -7,6 +7,13 @@ into this repository from other projects.
 | Where | From | License | What |
 |---|---|---|---|
 | `crates/siw-engine/src/mdns.rs` | [barismd/BariStore](https://github.com/barismd/BariStore) `src/mdns.rs` | MIT | The pairable host's raw mDNS announcement: record layout (PTR, SRV, TXT, A in one response, cache-flush bits) and the name/record encoding |
+| `crates/siw-http` | BariStore `src/http.rs` | MIT | HTTP/1.1 client and WebSocket framing, adapted to rustls over caller-provided connections |
+| `crates/siw-apple` | BariStore `src/apple/*`, `src/srp.rs` | MIT | GrandSlam sign-in, two-factor, anisette v3 client, developer services, SRP |
+| `crates/siw-sign` | BariStore `src/sign/*`, `src/der.rs`, `src/icons.rs`, `src/apple/portal.rs` (key and CSR), `src/install.rs` (certificate chain, entitlements from the profile), Apple certificate assets | MIT | IPA reading and signing, CMS, PKCS#12, CSR, CgBI icons |
+| `crates/siw-engine/src/flows.rs` | BariStore `src/install.rs` | MIT | App ID naming, reuse and app-group rules for installs and refreshes |
+| `crates/siw-http/certs/AppleRootCA.cer`, `AppleRootCAG3.cer` | Apple's public root certificates (https://www.apple.com/certificateauthority/) | Apple's terms for its CA certificates | Trust roots for gsa.apple.com, which Mozilla's store doesn't include |
+
+The TLS trust store also includes `webpki-roots` (Mozilla's CA list, data under CDLA-Permissive-2.0).
 
 Libraries used as dependencies, not copied, are credited in
 [docs/code-architecture.md](docs/code-architecture.md) section 12. They include

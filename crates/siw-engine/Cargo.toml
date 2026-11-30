@@ -4,11 +4,21 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["flows"]
+# Apple sign-in, signing and installs (siw-apple, siw-sign). Off only to
+# build the pairing examples while those crates are in progress.
+flows = []
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 siw-net = { path = "../siw-net" }
+siw-http = { path = "../siw-http" }
+siw-apple = { path = "../siw-apple" }
+siw-sign = { path = "../siw-sign" }
+serde = { version = "1", features = ["derive"] }
 idevice = { workspace = true, features = [
   "wasm", "remote_pairing", "rsd", "xpc", "tunnel_tcp_stack",
   "afc", "installation_proxy", "misagent",

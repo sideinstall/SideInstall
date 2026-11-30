@@ -5,10 +5,14 @@
 //! failed verify is reported, not followed by pair-setup. Getting a pairing
 //! file is its own flow, in `pair_host` (the iPhone dials us).
 
+mod device;
+#[cfg(feature = "flows")]
+mod flows;
 mod logging;
-mod mdns;
-mod pair_host;
+pub mod mdns;
+pub mod pair_host;
 pub mod pairing_file;
+mod time;
 
 use std::future::Future;
 use std::time::Duration;

@@ -1,0 +1,118 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { memoryKv } from "./idb";
+import { defaultSettings, DEFAULT_ANISETTE_SERVER } from "./settings";
+import {
+  compactSettings,
+  defaultState,
+  expandSettings,
+  migrateState,
+  StateFormatError,
+  StateStore,
+  stateFromLegacy,
+  toStoredForm,
+} from "./store";
+import { deriveVaultKey, open, sealWithKey } from "./vault";
+
+describe("settings in stored form", () => {
+  it("stores only what differs from the defaults", () => {
+    const s = defaultSettings();
+    expect(compactSettings(s)).toEqual({ version: 1, anisette: {} });
+    s.anisette.mode = "local";
+    s.anisette.local.libraryUrl = "https://example.com/libs/";
+    expect(compactSettings(s)).toEqual({
+      version: 1,
+      anisette: { mode: "local", local: { libraryUrl: "https://example.com/libs/" } },
+    });
+    expect(expandSettings(compactSettings(s))).toEqual(s);
+  });
+
+  it("maps a former default server back to the current default", () => {
+    expect(expandSettings({ anisette: { remote: { serverUrl: "https://ani.sidestore.io" } } }).anisette.remote.serverUrl).toBe(
+      DEFAULT_ANISETTE_SERVER,
+    );
+  });
+});
+
+describe("migrateState", () => {
+  it("fills defaults for an empty v1 object", () => {
+    const { state, migrated } = migrateState({ version: 1 });
+    expect(state).toEqual(defaultState());
+    expect(migrated).toBe(false);
+  });
+
+  it("migrates a version-0 settings object", () => {
+    const { state, migrated } = migrateState({ anisette: { mode: "local" } });
+    expect(migrated).toBe(true);
+    expect(state.version).toBe(1);
+    expect(state.settings.anisette.mode).toBe("local");
+  });
+
+  it("keeps fields it does not know about", () => {
+    const raw = toStoredForm(defaultState()) as Record<string, unknown>;
+    raw.futureField = { x: 1 };
+    raw.devices = [{ id: "d", pairingFile: "x", extra: "kept" }];
+    const { state } = migrateState(raw);
+    expect((state as unknown as Record<string, unknown>).futureField).toEqual({ x: 1 });
+    expect((state.devices[0] as unknown as Record<string, unknown>).extra).toBe("kept");
+    expect(state.devices[0].pairingPort).toBe(49152);
+  });
+
+  it("refuses newer versions and non-objects", () => {
+    expect(() => migrateState({ version: 2 })).toThrow(StateFormatError);
+    expect(() => migrateState("x")).toThrow(StateFormatError);
+    expect(() => migrateState({ unrelated: true })).toThrow(StateFormatError);
+  });
+});
+
+describe("legacy localStorage settings", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("are picked up on the first run", () => {
+    const fake = {
+      getItem: (k: string) =>
+        k === "siw.settings" ? JSON.stringify({ version: 1, anisette: { remote: { serverUrl: "https://mine.example" } } }) : null,
+    };
+    vi.stubGlobal("localStorage", fake);
+    const { state, importedLegacy } = stateFromLegacy(fake);
+    expect(importedLegacy).toBe(true);
+    expect(state.settings.anisette.remote.serverUrl).toBe("https://mine.example");
+  });
+
+  it("are optional", () => {
+    const { state, importedLegacy } = stateFromLegacy({ getItem: () => null });
+    expect(importedLegacy).toBe(false);
+    expect(state).toEqual(defaultState());
+  });
+});
+
+describe("StateStore", () => {
+  it("writes and reads plain records", async () => {
+    const store = new StateStore(memoryKv());
+    expect(await store.read()).toBeNull();
+    const s = defaultState();
+    s.apps = [];
+    s.reminders.daysBefore = 3;
+    await store.writePlain(s);
+    const rec = await store.read();
+    expect(rec?.format).toBe("siw-state");
+    expect(migrateState(rec!.plain).state).toEqual(s);
+  });
+
+  it("writes and reads sealed records", async () => {
+    const store = new StateStore(memoryKv());
+    const s = defaultState();
+    s.connection.mode = "dev";
+    const key = await deriveVaultKey("pw", { iterations: 1000 });
+    await store.writeSealed(await sealWithKey(toStoredForm(s), key));
+    const rec = await store.read();
+    expect(rec?.plain).toBeUndefined();
+    const { value } = await open(rec!.sealed!, "pw");
+    expect(migrateState(value).state).toEqual(s);
+  });
+
+  it("flags a damaged record", async () => {
+    const kv = memoryKv();
+    await kv.put("state", { nope: true });
+    await expect(new StateStore(kv).read()).rejects.toBeInstanceOf(StateFormatError);
+  });
+});

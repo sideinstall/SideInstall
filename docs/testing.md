@@ -42,7 +42,7 @@
 
 webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽器直接操作真 iPhone，大部分裝置協定的測試不用拿著手機：
 
-1. Mac 上跑一個只綁 localhost 的 Wisp 伺服器，放行 iPhone 的 Wi-Fi IP 和 Apple 主機。M0 先用現成的 wisp-js 或 wisp-server-python，之後換成 relay 的開發模式。這樣開發時走的就是模式 B 同一套 Wisp 程式。
+1. Mac 上跑 `wispproxy --dev`（[WISPProxy](https://github.com/sideinstall/WISPProxy)），它放行這台 Mac 所在的私有網段（iPhone 的 Wi-Fi IP）、Apple 和 anisette 主機。這樣開發時走的就是模式 B 同一套 Wisp 程式。S1 連線測試頁還在用舊的 `tools/dev-bridge`（每條 TCP 連線一個 WebSocket）。
 2. 網頁從 `http://localhost` 開。這樣連 `ws://localhost` 不算混合內容，不會被擋。模擬器的 localhost 就是 Mac 的 localhost，所以模擬器裡的 Safari 也能用。
 3. 整個流程（配對驗證 → tunnel → 上傳 → 安裝 → 續簽）都先在這條路上跑通，再換成 tailscale-web 或 relay。
 4. 這個後端只在 `localhost` 上啟用，正式網站要拿掉。
@@ -106,34 +106,33 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
 
 ## 10. 取得 pairing file（在網頁裡配對）
 
-在 iPhone 的 Safari 上跑「裝置」頁的配對，這台 Mac 同時當區網小幫手和開發橋接。iPhone 和 Mac 要連同一個 Wi-Fi。
+在 iPhone 的 Safari 上跑「裝置」頁的配對，這台 Mac 同時當區網小幫手和開發用的 Wisp relay。iPhone 和 Mac 要連同一個 Wi-Fi。三個 repo（SideInstall、WISPProxy、sideinstall.github.io）放在同一個資料夾下。
 
 1. 建置 engine（同第 9 節）。
-2. 在 Mac 上開三個程式（`.claude/launch.json` 裡有 `pair-helper`、`bridge-lan`、`web-lan`）：
+2. 在 Mac 上開三個程式（`.claude/launch.json` 裡有 `pair-helper`、`wispproxy-dev`、`web-lan`）：
 
    ```bash
-   python3 web/public/pair-helper.py
+   swift ../sideinstall.github.io/pair-helper.swift
    ```
 
    ```bash
-   npm run bridge -- --lan --allow-subnet
+   go -C ../WISPProxy run ./cmd/wispproxy --dev
    ```
 
    ```bash
    npm --workspace web run dev -- --host 0.0.0.0
    ```
 
-   - 小幫手開 50890（給 iPhone）和 50891（給網頁）兩個埠，啟動時會印出 Mac 的 IP。
-   - `--lan` 讓橋接也聽區網，只接受從這台 Mac 的位址載入的網頁；`--allow-subnet` 放行 Mac 所在網段的位址（小幫手和 iPhone）。
-3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/devices`。小幫手的 IP 和橋接位址會自動帶入。
-4. 按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
-5. 回到 Safari：下載 pairing file，或按「用它測試連線（S1）」直接跑第 9 節的測試（檔案、iPhone 的 IP 和橋接位址都會帶過去）。
+   - 小幫手是 sideinstall.github.io 裡的 `pair-helper.swift`（Mac、iPad）或 `pair-helper.sh`（Linux、Termux、WSL1、macOS，要 socat）。兩個都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。
+   - `wispproxy --dev` 聽 `0.0.0.0:8790`，放行這台 Mac 所在的私有網段（49152–65535 埠：小幫手和 iPhone）、Apple 和 anisette 主機；只接受從 localhost 或 `http://<這台 Mac 的私有 IP>:5173` 載入的網頁。它不放行 127.0.0.1，小幫手的 IP 要填區網 IP。
+3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/settings`，連線方式選「開發用」，網址填 `ws://<Mac 的 IP>:8790/wisp/`。
+4. 到「裝置 › 在這裡配對」，填小幫手的 IP，按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
+5. 配對完成後 iPhone 會加進「裝置」頁，也可以下載 pairing file。
 
-沒有 iPhone 時，可以用假 iPhone 測前半段：
+沒有 iPhone 時，可以用假 iPhone 測前半段。shell 版小幫手的 iPhone 埠固定是 50890；Swift 版的埠由系統決定，先用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 找到執行個體，再用 `dns-sd -L <執行個體> _remotepairing-pairable-host._tcp local.` 查埠：
 
 ```bash
 cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 ```
 
-它扮演 iPhone 那一方，跑 idevice 的 pair-setup，配對碼從標準輸入讀。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁那邊會拒絕。廣播可以用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 確認。
-
+它扮演 iPhone 那一方，跑 idevice 的 pair-setup，配對碼從標準輸入讀（或加 `--pin-file <檔案>`，等檔案出現再讀）。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁會顯示 `missing string field remotepairing_udid`。到這一步就表示網頁 → Wisp → 小幫手 → iPhone 整條路和配對碼都對了。

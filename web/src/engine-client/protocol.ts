@@ -1,16 +1,53 @@
 // Messages between the UI thread and the engine Worker. Only plain,
 // structured-cloneable data crosses this boundary.
 
+import type { ConnectionSettings } from "../state/types";
+
+/** A device the worker can open a session to. */
+export interface DeviceTarget {
+  /** DeviceRecord.id: sessions are cached by it. */
+  deviceId: string;
+  host: string;
+  port: number;
+  /** RPPairing plist, base64. */
+  pairingFile: string;
+}
+
 export type EngineRequest = { id: number } & (
   | { method: "version"; params: Record<string, never> }
   | { method: "setVerbose"; params: { verbose: boolean } }
+  | { method: "configureConnection"; params: { connection: ConnectionSettings } }
+  | { method: "tailscaleStart"; params: Record<string, never> }
+  | { method: "tailscaleStatus"; params: Record<string, never> }
+  | { method: "tailscaleSetExitNode"; params: { id: string } }
   | { method: "inspectPairingFile"; params: { bytes: Uint8Array } }
   | { method: "generateTestPairingFile"; params: Record<string, never> }
   | { method: "s1Connect"; params: { bridgeUrl: string; host: string; port: number; bytes: Uint8Array } }
   | {
       method: "pairViaHelper";
+      /** bridgeUrl empty: use the configured connection. */
       params: { bridgeUrl: string; helperHost: string; helperPort: number; devicePort: number; hostName: string };
     }
+  | { method: "findPairingPort"; params: { host: string; hint: number } }
+  | { method: "deviceConnect"; params: { target: DeviceTarget } }
+  | { method: "deviceForget"; params: { deviceId: string } }
+  | { method: "deviceListApps"; params: { target: DeviceTarget } }
+  | { method: "deviceListProfiles"; params: { target: DeviceTarget } }
+  | { method: "deviceRemoveProfile"; params: { target: DeviceTarget; uuid: string } }
+  | {
+      method: "appleSignIn";
+      params: { state: string; email: string; password: string; anisetteServer: string };
+    }
+  | { method: "appleTeams"; params: { state: string } }
+  | { method: "appleSignOut"; params: { state: string } }
+  | { method: "appleCertificates"; params: { state: string; teamId: string } }
+  | { method: "appleRevokeCertificate"; params: { state: string; teamId: string; serial: string } }
+  | { method: "answerPrompt"; params: { promptId: number; answer: SecondFactorAnswer } }
+  | { method: "inspectIpa"; params: { bytes: Uint8Array } }
+  | { method: "fetchBytes"; params: { url: string; op: string } }
+  | { method: "fetchText"; params: { url: string } }
+  | { method: "installApp"; params: { target: DeviceTarget; ipa: Uint8Array; request: InstallRequest; op: string } }
+  | { method: "refreshApp"; params: { target: DeviceTarget; request: RefreshRequest; op: string } }
 );
 
 export type EngineMethod = EngineRequest["method"];
@@ -20,6 +57,10 @@ export interface EngineError {
   message: string;
   code?: string;
   step?: string;
+  /** appleCertificates-style JSON the error carries (e.g. the team's certificates). */
+  certificates?: string;
+  /** The latest siw-apple state, to save even though the call failed. */
+  appleState?: string;
 }
 
 export type EngineResponse =
@@ -33,7 +74,38 @@ export type PairingEvent =
   | { stage: "code"; code: string }
   | { stage: "paired" };
 
-export type EngineEvent = { type: "log"; line: string } | { type: "pairing"; event: PairingEvent };
+/** Progress of a long operation, tagged with the caller's `op`. */
+export interface ProgressEvent {
+  stage: string;
+  done?: number;
+  total?: number | null;
+  percent?: number;
+  port?: number;
+}
+
+export type EngineEvent =
+  | { type: "log"; line: string }
+  | { type: "pairing"; event: PairingEvent }
+  | { type: "progress"; op: string; event: ProgressEvent }
+  | { type: "prompt"; promptId: number; prompt: SecondFactorPrompt }
+  | { type: "tailscale"; event: TailscaleEvent };
+
+export interface TailscaleState {
+  phase: "idle" | "loading" | "starting" | "needs-login" | "running" | "error";
+  loginUrl?: string;
+  backendState?: string;
+  ipv4?: string;
+  ipv6?: string;
+  derpRegion?: string;
+  error?: string;
+}
+
+/** From the worker: a login URL, a state change, or node state to save (secret). */
+export interface TailscaleEvent {
+  loginUrl?: string;
+  state?: TailscaleState;
+  nodeState?: Record<string, string>;
+}
 
 export interface PairingFileSummary {
   kind: "rppairing" | "composite" | "lockdown_only" | "pymobiledevice3" | "unknown" | "unreadable";
@@ -59,12 +131,196 @@ export interface PairResult {
   device: { name: string; model: string; udid: string };
 }
 
+export interface DeviceInfo {
+  host: string;
+  port: number;
+  udid: string | null;
+  productType: string | null;
+  osVersion: string | null;
+  buildVersion: string | null;
+  deviceClass: string | null;
+  tunnel: S1Result["tunnel"];
+  serviceCount: number;
+  services: string[];
+}
+
+export interface DeviceApp {
+  bundleId: string;
+  name: string | null;
+  version: string | null;
+  build: string | null;
+  path: string | null;
+  signer: string | null;
+}
+
+export interface ProfileSummary {
+  valid: boolean;
+  uuid?: string;
+  name?: string;
+  appIdName?: string;
+  teamIds?: string[];
+  applicationIdentifier?: string;
+  created?: string;
+  expires?: string;
+}
+
+// ---- Apple (shapes from crates/siw-apple)
+
+export interface TrustedNumber {
+  id: number;
+  display: string;
+  /** A landline: offer a call, not a text. */
+  calls_only?: boolean;
+}
+
+export type SecondFactorPrompt =
+  | { kind: "trusted_device"; numbers: TrustedNumber[] }
+  | { kind: "sms"; number: TrustedNumber }
+  | { kind: "voice"; number: TrustedNumber }
+  | { kind: "wrong_code" }
+  /** Apple wouldn't send the code the chosen way: offer the others. */
+  | { kind: "not_sent"; message: string; numbers: TrustedNumber[]; devices: boolean };
+
+export type SecondFactorAnswer =
+  | { kind: "code"; code: string }
+  | { kind: "use_sms"; number_id: number }
+  | { kind: "use_voice"; number_id: number }
+  | { kind: "use_devices" }
+  | { kind: "resend" }
+  | { kind: "cancel" };
+
+export interface AppleAccount {
+  email: string;
+  first_name: string;
+  last_name: string;
+  dsid: string;
+}
+
+export interface AppleTeam {
+  id: string;
+  name: string;
+  kind: string;
+  free: boolean;
+}
+
+export interface AppleCertificate {
+  id: string;
+  serial: string;
+  name: string;
+  machine_name: string;
+  expires: string | null;
+}
+
+export interface SignInResult {
+  state: string;
+  account: AppleAccount;
+  teams: AppleTeam[];
+}
+
+// ---- IPA and installs
+
+export interface IpaBundle {
+  path: string;
+  kind: "app" | "app_extension" | "other";
+  bundle_id: string;
+  executable: string;
+  entitlements: string | null;
+  app_groups: string[];
+}
+
+export interface IpaInfo {
+  name: string;
+  version: string;
+  short_version: string;
+  min_os: string | null;
+  icon: string | null;
+  bundles: IpaBundle[];
+}
+
+export interface InstallRequest {
+  apple: string;
+  teamId: string;
+  deviceUdid: string;
+  deviceName: string;
+  certificate: { p12: string; password: string } | null;
+  revokeSerial?: string | null;
+  /** Bundle path → identifier from the previous install. */
+  previous?: Record<string, string> | null;
+  removeExtensions: boolean;
+  displayName?: string | null;
+  increasedMemory: boolean;
+}
+
+export interface InstallResult {
+  apple: string;
+  certificate: {
+    p12: string;
+    password: string;
+    serial: string;
+    expires: string;
+    machineName: string;
+    new: boolean;
+  };
+  app: {
+    bundleId: string;
+    originalBundleId: string;
+    name: string;
+    version: string;
+    appIds: { identifier: string; appIdId: string; expires: string | null }[];
+    bundleIds: Record<string, string>;
+    removedExtensions: string[];
+    expires: string | null;
+    certSerial: string;
+    icon: string | null;
+  };
+}
+
+export interface RefreshRequest {
+  apple: string;
+  teamId: string;
+  certSerial: string;
+  appIds: { identifier: string }[];
+}
+
+export type RefreshResult =
+  | { apple: string; expires: string | null; needsReinstall?: undefined }
+  | { apple: string; needsReinstall: "certificate" | "app_id" };
+
+export interface TailscaleStatus extends TailscaleState {
+  exitNodeId?: string;
+  acceptRoutes?: boolean;
+  /** `tailscale status`-style text. */
+  text?: string;
+  exitNodes: { id: string; hostName: string; tailscaleIP: string; online: boolean; active: boolean }[];
+}
+
 /** What each method resolves with. */
 export interface EngineResults {
   version: string;
   setVerbose: null;
+  configureConnection: null;
+  tailscaleStart: TailscaleStatus;
+  tailscaleStatus: TailscaleStatus;
+  tailscaleSetExitNode: TailscaleStatus;
   inspectPairingFile: PairingFileSummary;
   generateTestPairingFile: Uint8Array;
   s1Connect: S1Result;
   pairViaHelper: PairResult;
+  findPairingPort: number;
+  deviceConnect: DeviceInfo;
+  deviceForget: null;
+  deviceListApps: DeviceApp[];
+  deviceListProfiles: ProfileSummary[];
+  deviceRemoveProfile: null;
+  appleSignIn: SignInResult;
+  appleTeams: { state: string; teams: AppleTeam[] };
+  appleSignOut: string;
+  appleCertificates: { state: string; certificates: AppleCertificate[] };
+  appleRevokeCertificate: string;
+  answerPrompt: null;
+  inspectIpa: IpaInfo;
+  fetchBytes: Uint8Array;
+  fetchText: string;
+  installApp: InstallResult;
+  refreshApp: RefreshResult;
 }

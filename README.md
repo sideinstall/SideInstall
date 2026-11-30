@@ -10,7 +10,7 @@
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | 範圍、原則、系統架構、連線模式、裝置協定、簽署、儲存、提醒、來源、大檔案 |
 | [docs/code-architecture.md](docs/code-architecture.md) | 程式架構：執行緒、目錄、crate、介面、資料格式、建置、授權、spike |
-| [docs/wisp-relay.md](docs/wisp-relay.md) | Wisp relay 規格：一個可攜的 tailnet 節點，替 Safari 做 L4 中繼 |
+| [docs/wisp-relay.md](docs/wisp-relay.md) | Wisp relay（模式 B）已搬到 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy) |
 | [docs/testing.md](docs/testing.md) | 測試計畫和開發環境 |
 | [docs/roadmap.md](docs/roadmap.md) | 里程碑、已定的決定、待驗證事項 |
 | [docs/competition.md](docs/competition.md) | 競品比較、優勢與劣勢、目標使用者 |
@@ -42,24 +42,25 @@ sh scripts/publish-site.sh ../sideinstall.github.io
 | 路徑 | 內容 |
 |---|---|
 | `crates/siw-net` | 把 JS 的連線接成 idevice 用的串流 |
-| `crates/siw-engine` | 編成 WASM 的核心：取得 pairing file、spike S1 |
+| `crates/siw-http` | HTTP/1.1、TLS（rustls）、WebSocket，連線由 JS 提供 |
+| `crates/siw-apple` | Apple ID 登入、雙重認證、anisette v3、開發者服務 |
+| `crates/siw-sign` | 讀 IPA、簽署、CSR、PKCS#12 |
+| `crates/siw-engine` | 編成 WASM 的核心：配對、裝置工作階段、安裝和續簽流程 |
 | `web/` | Vite + Svelte 5 網頁，engine 跑在 Worker 裡 |
-| `web/public/pair-helper.py` | 配對用的區網小幫手：廣播 mDNS、轉送 iPhone 的連線 |
-| `relay/relay-config` | relay 的設定檔：解析、檢查、內建範本、放行判斷 |
-| `relay/templates` | relay 的內建範本；`sideinstall.toml` 給本專案用，iOS 版編譯時不帶 |
 | `tools/dev-bridge` | 開發用的 WebSocket 轉 TCP 橋接（不會上線） |
 | `tools/bg-test` | Safari 背景執行測試（不會上線） |
 
 ## 狀態
 
-進行到 spike S1：idevice 已編成 WASM，網頁到 TCP 的整條路在瀏覽器裡跑通了；還沒在 Safari 和真 iPhone 上測。進度見 [docs/code-architecture.md](docs/code-architecture.md) 第 14 節。
+配對、Apple 登入、簽署、安裝、續簽、來源、狀態和兩種連線方式（tailscale-web、Wisp relay）的程式都寫好了，正在真機和真 Apple ID 上除錯。目前測過的只有單元測試、和假 iPhone 跑到配對的 M4。進度見 [docs/code-architecture.md](docs/code-architecture.md) 第 14 節。
 
 ## 相關 repo
 
 | Repo | 內容 |
 |---|---|
-| [sideinstall/SideInstall](https://github.com/sideinstall/SideInstall) | 這個 repo：網頁、engine、relay、工具、文件 |
-| [sideinstall/sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) | 建置好的網站，https://sideinstall.github.io （`scripts/publish-site.sh` 產生） |
+| [sideinstall/SideInstall](https://github.com/sideinstall/SideInstall) | 這個 repo：網頁、engine、工具、文件 |
+| [sideinstall/sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) | 建置好的網站，https://sideinstall.github.io （`scripts/publish-site.sh` 產生），以及配對用的區網小幫手 `pair-helper.sh`、`pair-helper.swift` |
+| [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy) | Wisp relay（模式 B）：放在 iPhone 連得到、又能上網的網路上 |
 | [sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine) | 在網頁裡算 anisette 的選用模組（GPLv2，暫停中） |
 
 ## 授權

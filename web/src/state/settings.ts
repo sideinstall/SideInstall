@@ -9,7 +9,7 @@ export const APPLE_MUSIC_APK = "https://apps.mzstatic.com/content/android-apple-
  * SideStore's "New" anisette v3 server, which runs a Mac's ADI. Servers on
  * Apple's Android library no longer get the Xcode token (docs/code-architecture.md
  * section 8). The relay's sideinstall template allows it
- * (relay/templates/sideinstall.toml); keep the two in step.
+ * (templates/sideinstall.toml in sideinstall/WISPProxy); keep the two in step.
  */
 export const DEFAULT_ANISETTE_SERVER = "https://new.ani.sidestore.io";
 
