@@ -31,9 +31,15 @@ sh scripts/build-pair-helper.sh
 find "$site" -mindepth 1 -maxdepth 1 ! -name .git ! -name README.md ! -name CNAME \
   ! -name pair-helper.sh ! -name pair-helper.swift -exec rm -rf {} +
 cp -R web/dist/. "$site/"
-# The Rust pairing helper: binaries under helper/, the installer as helper.sh.
+# The Rust pairing helper: binaries under helper/, the installer as helper.sh,
+# and the Windows one as helper.exe (short enough to type on the PC).
 mkdir -p "$site/helper"
-cp target/pair-helper-dist/pair-helper-* "$site/helper/"
+for f in target/pair-helper-dist/pair-helper-*; do
+  case "$f" in
+    *.exe) cp "$f" "$site/helper.exe" ;;
+    *) cp "$f" "$site/helper/" ;;
+  esac
+done
 cp tools/pair-helper/install.sh "$site/helper.sh"
 # Serve files as they are (no Jekyll).
 touch "$site/.nojekyll"

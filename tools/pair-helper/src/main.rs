@@ -19,11 +19,12 @@
 //! Addresses it gives out leave out link-local ones, deprecated IPv6 ones and
 //! interfaces without multicast.
 
+mod console;
 mod dns;
 mod net;
 mod qr;
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -319,11 +320,14 @@ fn session(
 
 fn main() {
     let opts = parse_args();
-    let ifaces = net::interfaces().unwrap_or_else(|e| {
-        eprintln!("Can't list interfaces: {e}");
-        std::process::exit(1)
-    });
+    let ifaces =
+        net::interfaces().unwrap_or_else(|e| console::fail(format!("Can't list interfaces: {e}")));
 
+    if cfg!(windows) {
+        say(
+            "If Windows asks whether to allow this app on networks, allow it (private networks is enough).",
+        );
+    }
     let pages = net::listen_patiently(opts.page_port, Duration::from_secs(60), |e| {
         say(format!(
             "Port {} is busy ({e}); trying again for a minute…",
@@ -331,18 +335,14 @@ fn main() {
         ))
     })
     .unwrap_or_else(|e| {
-        eprintln!(
+        console::fail(format!(
             "Can't listen on port {}: {e}. Is the helper already running?",
             opts.page_port
-        );
-        std::process::exit(1)
+        ))
     });
     let devices = net::listen_any(opts.device_port)
         .or_else(|_| net::listen_any(0))
-        .unwrap_or_else(|e| {
-            eprintln!("Can't listen for the iPhone: {e}");
-            std::process::exit(1)
-        });
+        .unwrap_or_else(|e| console::fail(format!("Can't listen for the iPhone: {e}")));
     let device_port = devices
         .local_addr()
         .map(|a| a.port())
@@ -384,7 +384,7 @@ fn main() {
         // The QR code carries fewer IPv6 addresses, to stay small.
         let in_qr = page_addresses(&ifaces, 2);
         let link = qr::page_link(&opts.site, &in_qr, opts.page_port);
-        if let Some(code) = qr::render(&link, io::stdout().is_terminal()) {
+        if let Some(code) = qr::render(&link, console::colors()) {
             say("Or scan this with the iPhone's camera to open the page with them filled in:");
             print!("{code}");
             say(link);

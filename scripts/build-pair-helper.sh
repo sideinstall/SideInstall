@@ -4,6 +4,8 @@
 #   pair-helper-linux-x86_64    static (musl): Linux, WSL1
 #   pair-helper-linux-aarch64   static (musl): Linux on ARM, Termux
 #   pair-helper-macos           universal (Apple silicon and Intel), built on a Mac only
+#   pair-helper-windows-x86_64.exe  Windows 10/11 (ARM ones run it emulated); needs
+#                               mingw-w64 (brew install mingw-w64, apt install gcc-mingw-w64-x86-64)
 # Linux builds link with rustup's rust-lld, so no cross toolchain is needed.
 set -eu
 
@@ -38,6 +40,13 @@ build x86_64-unknown-linux-musl "-C linker-flavor=ld.lld -C link-self-contained=
 cp target/x86_64-unknown-linux-musl/release/pair-helper "$out/pair-helper-linux-x86_64"
 build aarch64-unknown-linux-musl "-C linker-flavor=ld.lld -C link-self-contained=yes" rust-lld
 cp target/aarch64-unknown-linux-musl/release/pair-helper "$out/pair-helper-linux-aarch64"
+
+if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+  build x86_64-pc-windows-gnu "-C target-feature=+crt-static" x86_64-w64-mingw32-gcc
+  cp target/x86_64-pc-windows-gnu/release/pair-helper.exe "$out/pair-helper-windows-x86_64.exe"
+else
+  echo "no x86_64-w64-mingw32-gcc (mingw-w64): skipping the Windows build" >&2
+fi
 
 if [ "$(uname -s)" = Darwin ]; then
   build aarch64-apple-darwin ""

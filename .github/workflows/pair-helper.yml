@@ -1,0 +1,51 @@
+# The pairing helper (tools/pair-helper) on the systems it ships for. The
+# session test runs the built binary: page hello, SIWA, the iPhone, SIWD,
+# then bytes both ways. "windows-gnu" is the toolchain the published exe
+# is built with (scripts/build-pair-helper.sh).
+name: pair-helper
+
+on:
+  push:
+    paths:
+      - "tools/pair-helper/**"
+      - ".github/workflows/pair-helper.yml"
+  pull_request:
+    paths:
+      - "tools/pair-helper/**"
+      - ".github/workflows/pair-helper.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest, target: "" }
+          - { name: macos, os: macos-latest, target: "" }
+          - { name: windows-msvc, os: windows-latest, target: "" }
+          - { name: windows-gnu, os: windows-latest, target: x86_64-pc-windows-gnu }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Windows GNU target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+      - name: Test
+        shell: bash
+        run: |
+          target=()
+          if [ -n "${{ matrix.target }}" ]; then target=(--target "${{ matrix.target }}"); fi
+          cargo test -p siw-pair-helper "${target[@]}"
+      - name: Lint
+        shell: bash
+        run: |
+          target=()
+          if [ -n "${{ matrix.target }}" ]; then target=(--target "${{ matrix.target }}"); fi
+          cargo clippy -p siw-pair-helper --all-targets "${target[@]}" -- -D warnings
