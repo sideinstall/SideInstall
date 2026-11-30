@@ -44,11 +44,17 @@ impl Conn {
 
     /// The next head (status line and fields).
     pub(crate) async fn read_head(&mut self) -> Result<Head, Error> {
+        Ok(self.read_head_text().await?.0)
+    }
+
+    /// The next head, and its text as it came (for a trace).
+    pub(crate) async fn read_head_text(&mut self) -> Result<(Head, String), Error> {
         loop {
             if let Some(p) = find(&self.buf, b"\r\n\r\n") {
                 let head = parse_head(&self.buf[..p + 4])?;
+                let text = String::from_utf8_lossy(&self.buf[..p]).into_owned();
                 self.buf.drain(..p + 4);
-                return Ok(head);
+                return Ok((head, text));
             }
             if self.buf.len() > MAX_HEAD {
                 return Err(Error::Protocol("answer head too long".into()));

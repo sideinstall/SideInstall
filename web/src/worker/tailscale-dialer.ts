@@ -354,6 +354,17 @@ export async function ping(addr: string): Promise<PingResult> {
   return requireNetwork().ping(addr);
 }
 
+/**
+ * Listens on the page's own tailnet address (port 0 = any free port) and
+ * hands each accepted connection over as a JsSocket. For Settings › Network
+ * debug › netcat. Resolves with the bound port and a close().
+ */
+export async function listen(port: number, onConnection: (sock: JsSocket) => void): Promise<{ port: number; close(): void }> {
+  const net = requireNetwork();
+  const listener = await net.listenTCP(port, (conn) => onConnection(new TailscaleSocket(conn)));
+  return { port: listener.port, close: () => listener.close() };
+}
+
 // --- dialer -------------------------------------------------------------------
 
 function dialError(code: string, message: string): Error {

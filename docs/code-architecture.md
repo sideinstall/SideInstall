@@ -401,6 +401,8 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 | 模式 B（M5） | WISPProxy：`--listen`、`--tls-cert`、`--acme`、`--tailnet`、`--dev` | `go test`、和 Rust `relay-config` 對同一份設定的互通測試 14 項、本機 `--dev` 端對端 | `--acme`、`--tailnet`、iPhone Safari 經 relay 安裝 |
 | 來源（M6） | AltStore／SideStore source、版本比較、更新偵測 | vitest | 真的來源和下載（GitHub Releases 沒有 CORS 時改走 engine） |
 
+另外有「設定 › 網路除錯」（curl、ping、路徑、netcat，經網頁自己的連線；`app/settings/NetDebug.svelte`，engine 的 `httpDebug`），用來查網頁連不連得到某台機器。
+
 還沒寫：M4 的串流簽署和續傳、大檔案提醒（目前 IPA 整包放在記憶體裡簽），M7。
 
 ### 取得 pairing file 進度（2026-11-30）

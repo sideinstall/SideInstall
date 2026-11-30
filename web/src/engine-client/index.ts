@@ -6,6 +6,7 @@ import type {
   EngineMethod,
   EngineResponse,
   EngineResults,
+  NetEvent,
   PairingEvent,
   ParamsOf,
   ProgressEvent,
@@ -46,6 +47,7 @@ class Engine {
   private pairingListeners = new Set<(event: PairingEvent) => void>();
   private progressListeners = new Map<string, (event: ProgressEvent) => void>();
   private tailscaleListeners = new Set<(event: TailscaleEvent) => void>();
+  private netListeners = new Set<(event: NetEvent) => void>();
   private promptHandler: PromptHandler | null = null;
 
   constructor() {
@@ -83,6 +85,9 @@ class Engine {
           return;
         case "tailscale":
           for (const fn of this.tailscaleListeners) fn(msg.event);
+          return;
+        case "net":
+          for (const fn of this.netListeners) fn(msg.event);
           return;
         case "prompt": {
           const handler = this.promptHandler;
@@ -144,6 +149,11 @@ class Engine {
   onTailscale(fn: (event: TailscaleEvent) => void): () => void {
     this.tailscaleListeners.add(fn);
     return () => this.tailscaleListeners.delete(fn);
+  }
+
+  onNet(fn: (event: NetEvent) => void): () => void {
+    this.netListeners.add(fn);
+    return () => this.netListeners.delete(fn);
   }
 }
 

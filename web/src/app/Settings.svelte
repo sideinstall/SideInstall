@@ -17,6 +17,7 @@
   import AppleAccount from "./settings/AppleAccount.svelte";
   import ConnectionSettings from "./settings/ConnectionSettings.svelte";
   import DataSettings from "./settings/DataSettings.svelte";
+  import NetDebug from "./settings/NetDebug.svelte";
 
   // Saved as typed (the store autosaves), like iOS Settings. Consumers check
   // the values again before use.
@@ -79,6 +80,8 @@
   </section>
 
   <DataSettings />
+
+  <NetDebug />
 
   <section aria-labelledby="dev-title">
     <h2 id="dev-title">{t("settings.devTools")}</h2>

@@ -13,6 +13,7 @@ import init, {
   fetchText,
   findPairingPort,
   generateTestPairingFile,
+  httpDebug,
   initLogging,
   inspectIpa,
   inspectPairingFile,
@@ -21,6 +22,7 @@ import init, {
   s1Connect,
   version,
   type JsDialer,
+  type JsSocket,
 } from "../engine-pkg/siw_engine";
 import { bridgeDialer } from "./bridge-dialer";
 import { wispDialer } from "./wisp-dialer";
@@ -173,6 +175,75 @@ function progress(op: string) {
   return (json: string) => emit({ type: "progress", op, event: JSON.parse(json) });
 }
 
+// ---------------------------------------------------------------- network debug
+
+// Settings › Network debug: netcat sessions over the current connection.
+// Each session has its connections (one when it connected out, any number
+// when it listens) and, when listening, the listener.
+interface NetSession {
+  sockets: Map<number, JsSocket>;
+  listener?: { close(): void };
+  nextConn: number;
+}
+const netSessions = new Map<string, NetSession>();
+
+function netSession(id: string): NetSession {
+  let s = netSessions.get(id);
+  if (!s) {
+    s = { sockets: new Map(), nextConn: 1 };
+    netSessions.set(id, s);
+  }
+  return s;
+}
+
+function addConnection(session: string, sock: JsSocket): number {
+  const s = netSession(session);
+  const conn = s.nextConn++;
+  s.sockets.set(conn, sock);
+  void pump(session, conn, sock);
+  return conn;
+}
+
+/** Forwards what a connection receives to the page until it ends. */
+async function pump(session: string, conn: number, sock: JsSocket) {
+  let error: string | undefined;
+  try {
+    for (;;) {
+      const data = await sock.read();
+      if (!data) break;
+      emit({ type: "net", event: { session, conn, kind: "data", data } });
+    }
+  } catch (e) {
+    error = String((e as Error)?.message ?? e);
+  }
+  netSessions.get(session)?.sockets.delete(conn);
+  emit({ type: "net", event: { session, conn, kind: "closed", error } });
+}
+
+function closeNetSession(id: string) {
+  const s = netSessions.get(id);
+  if (!s) return;
+  netSessions.delete(id);
+  s.listener?.close();
+  for (const sock of s.sockets.values()) sock.close();
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(codeError("timeout", `${what}: no answer in ${Math.round(ms / 1000)} s`)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
 // ---------------------------------------------------------------- prompts
 
 let nextPrompt = 1;
@@ -220,6 +291,64 @@ async function handle(req: EngineRequest): Promise<unknown> {
     case "tailscaleSetExitNode":
       await tailscale.setExitNode(req.params.id);
       return tailscaleStatus();
+    case "tailscalePing": {
+      if (!tailscaleStarted) throw codeError("no_connection", "Tailscale isn't connected: Settings › Connection.");
+      const r = await tailscale.ping(req.params.addr);
+      return {
+        alive: r.alive,
+        rttMs: r.rttMs,
+        nodeName: r.nodeName ?? "",
+        nodeIP: r.nodeIP ?? "",
+        endpoint: r.endpoint ?? "",
+        derpRegionCode: r.derpRegionCode ?? "",
+        err: r.err ?? "",
+      };
+    }
+    case "tcpPing": {
+      const { host, port, timeoutMs } = req.params;
+      const started = performance.now();
+      const sock = await withTimeout(dialer().dial(host, port), timeoutMs, `${host}:${port}`);
+      const ms = performance.now() - started;
+      sock.close();
+      return { ms };
+    }
+    case "netConnect": {
+      const { session, host, port } = req.params;
+      closeNetSession(session);
+      const started = performance.now();
+      const sock = await dialer().dial(host, port);
+      const ms = performance.now() - started;
+      return { conn: addConnection(session, sock), ms };
+    }
+    case "netListen": {
+      const { session, port } = req.params;
+      if (connection?.mode !== "tailscale" || !tailscaleStarted) {
+        throw codeError("unsupported", "Listening needs Tailscale (Settings › Connection): a Wisp relay can't accept connections for the page.");
+      }
+      closeNetSession(session);
+      const s = netSession(session);
+      const listener = await tailscale.listen(port, (sock) => {
+        const conn = addConnection(session, sock);
+        emit({ type: "net", event: { session, conn, kind: "accepted" } });
+      });
+      s.listener = listener;
+      return { address: `${tailscaleStatus().ipv4 ?? "?"}:${listener.port}` };
+    }
+    case "netSend": {
+      const sock = netSessions.get(req.params.session)?.sockets.get(req.params.conn);
+      if (!sock) throw codeError("closed", "That connection is closed.");
+      await sock.write(req.params.data);
+      return null;
+    }
+    case "netClose":
+      closeNetSession(req.params.session);
+      return null;
+    case "httpDebug": {
+      const { session, method, url, headers, body } = req.params;
+      const onTrace = (kind: string, line: string) =>
+        emit({ type: "net", event: { session, kind: "trace", line: `${kind} ${line}` } });
+      return JSON.parse(await httpDebug(dialer(), method, url, JSON.stringify(headers), body, onTrace));
+    }
     case "inspectPairingFile":
       return JSON.parse(inspectPairingFile(req.params.bytes));
     case "generateTestPairingFile":

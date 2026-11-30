@@ -20,6 +20,16 @@ export type EngineRequest = { id: number } & (
   | { method: "tailscaleStart"; params: Record<string, never> }
   | { method: "tailscaleStatus"; params: Record<string, never> }
   | { method: "tailscaleSetExitNode"; params: { id: string } }
+  | { method: "tailscalePing"; params: { addr: string } }
+  | { method: "tcpPing"; params: { host: string; port: number; timeoutMs: number } }
+  | { method: "netConnect"; params: { session: string; host: string; port: number } }
+  | { method: "netListen"; params: { session: string; port: number } }
+  | { method: "netSend"; params: { session: string; conn: number; data: Uint8Array } }
+  | { method: "netClose"; params: { session: string } }
+  | {
+      method: "httpDebug";
+      params: { session: string; method: string; url: string; headers: [string, string][]; body: Uint8Array };
+    }
   | { method: "inspectPairingFile"; params: { bytes: Uint8Array } }
   | { method: "generateTestPairingFile"; params: Record<string, never> }
   | { method: "s1Connect"; params: { bridgeUrl: string; host: string; port: number; bytes: Uint8Array } }
@@ -88,7 +98,36 @@ export type EngineEvent =
   | { type: "pairing"; event: PairingEvent }
   | { type: "progress"; op: string; event: ProgressEvent }
   | { type: "prompt"; promptId: number; prompt: SecondFactorPrompt }
-  | { type: "tailscale"; event: TailscaleEvent };
+  | { type: "tailscale"; event: TailscaleEvent }
+  | { type: "net"; event: NetEvent };
+
+/**
+ * Settings › Network debug: what happens on a netcat session or a curl
+ * request. `trace` is a curl -v line ("* …", "> …", "< …"); `data` came in
+ * on connection `conn`; `accepted` is a new connection to a listener.
+ */
+export interface NetEvent {
+  session: string;
+  conn?: number;
+  kind: "trace" | "data" | "accepted" | "closed";
+  line?: string;
+  data?: Uint8Array;
+  /** Why a connection ended, when it failed. */
+  error?: string;
+}
+
+/** tailscale-web's ping: ICMP through the tailnet. */
+export interface TailscalePingResult {
+  alive: boolean;
+  rttMs: number;
+  nodeName: string;
+  nodeIP: string;
+  /** Direct UDP endpoint when there is a direct path, e.g. "203.0.113.5:41641". */
+  endpoint: string;
+  /** DERP region used when relayed, e.g. "tok". */
+  derpRegionCode: string;
+  err: string;
+}
 
 export interface TailscaleState {
   phase: "idle" | "loading" | "starting" | "needs-login" | "running" | "error";
@@ -329,6 +368,15 @@ export interface EngineResults {
   tailscaleStart: TailscaleStatus;
   tailscaleStatus: TailscaleStatus;
   tailscaleSetExitNode: TailscaleStatus;
+  tailscalePing: TailscalePingResult;
+  /** Time to open (then close) a TCP connection. */
+  tcpPing: { ms: number };
+  netConnect: { conn: number; ms: number };
+  /** The page's own tailnet address and the port it listens on. */
+  netListen: { address: string };
+  netSend: null;
+  netClose: null;
+  httpDebug: { status: number; headers: [string, string][]; text: string; bytes: number };
   inspectPairingFile: PairingFileSummary;
   generateTestPairingFile: Uint8Array;
   s1Connect: S1Result;

@@ -204,6 +204,54 @@ impl Client {
         .await
     }
 
+    /// [`send`](Self::send), reporting each step the way `curl -v` does:
+    /// `'*'` for connection steps, `'>'` for the request head as sent, `'<'`
+    /// for each answer head. For network debugging.
+    pub async fn send_traced(&self, req: Request, trace: &mut dyn FnMut(char, &str)) -> Result<Response, Error> {
+        let started = time::unix_time_ms();
+        let since = || time::unix_time_ms().saturating_sub(started);
+        time::timeout(self.timeout, async {
+            let url = Url::parse(&req.url)?;
+            let bytes = h1::request_bytes(&req.method, &url, &req.headers, &req.body)?;
+            trace('*', &format!("Connecting to {}:{}", url.host, url.port));
+            let tcp = self.connector.connect(&url.host, url.port).await.map_err(Error::Connect)?;
+            trace('*', &format!("Connected ({} ms)", since()));
+            let stream = if url.tls {
+                let (stream, info) = tls::connect_with_info(&url.host, tcp).await?;
+                trace('*', &format!("{} handshake done ({} ms), cipher {}", info.version, since(), info.cipher));
+                let alpn = info.alpn.map(|p| format!(", ALPN {p}")).unwrap_or_default();
+                trace('*', &format!("Certificate for {} verified ({} sent){alpn}", url.host, info.chain));
+                stream
+            } else {
+                tcp
+            };
+            let mut conn = h1::Conn::new(stream);
+            let head = String::from_utf8_lossy(&bytes[..bytes.len() - req.body.len()]).into_owned();
+            for line in head.split("\r\n").filter(|l| !l.is_empty()) {
+                trace('>', line);
+            }
+            if !req.body.is_empty() {
+                trace('*', &format!("Sending {} bytes of body", req.body.len()));
+            }
+            conn.write_all(&bytes).await?;
+            let (mut head, mut text) = conn.read_head_text().await?;
+            loop {
+                for line in text.split("\r\n").filter(|l| !l.is_empty()) {
+                    trace('<', line);
+                }
+                if !(100..200).contains(&head.status) || head.status == 101 {
+                    break;
+                }
+                (head, text) = conn.read_head_text().await?;
+            }
+            let framing = h1::framing(&req.method, &head)?;
+            let body = h1::Body::new(conn, framing).read_all(self.max_body).await?;
+            trace('*', &format!("Received {} bytes of body ({} ms in all)", body.len(), since()));
+            Ok(Response { status: head.status, headers: head.headers, body })
+        })
+        .await
+    }
+
     /// Streams a GET's body to `sink`, following up to 5 redirects. `sink`
     /// gets each chunk plus (received, total if known). Returns the status
     /// and headers of the final response.
@@ -322,6 +370,40 @@ mod tests {
         assert!(matches!(small.send(Request::get("http://a.test/")).await, Err(Error::TooLarge)));
         assert!(matches!(client.send(Request::get("http://b.test/")).await, Err(Error::Connect(_))));
         assert!(matches!(client.send(Request::get("gopher://b.test/")).await, Err(Error::Url(_))));
+    }
+
+    #[tokio::test]
+    async fn send_traced_reports_each_step() {
+        let c = canned(&[("a.test:80", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")]);
+        let client = Client::new(c.clone());
+        let mut lines = Vec::new();
+        let r = client
+            .send_traced(Request::post("http://a.test/x", b"{}".to_vec()), &mut |k, l| lines.push(format!("{k} {l}")))
+            .await
+            .unwrap();
+        assert_eq!((r.status, r.text().as_str()), (200, "hi"));
+        let lines: Vec<&str> = lines.iter().map(|l| l.split(" (").next().unwrap()).collect();
+        assert_eq!(
+            lines,
+            [
+                "* Connecting to a.test:80",
+                "* Connected",
+                "> POST /x HTTP/1.1",
+                "> Host: a.test",
+                "> Accept: */*",
+                "> Content-Length: 2",
+                "> Connection: close",
+                "* Sending 2 bytes of body",
+                "< HTTP/1.1 100 Continue",
+                "< HTTP/1.1 200 OK",
+                "< Content-Length: 2",
+                "* Received 2 bytes of body",
+            ]
+        );
+        let mut failed = Vec::new();
+        let e = client.send_traced(Request::get("http://b.test/"), &mut |k, l| failed.push(format!("{k} {l}"))).await;
+        assert!(matches!(e, Err(Error::Connect(_))));
+        assert_eq!(failed, ["* Connecting to b.test:80"]);
     }
 
     #[tokio::test]

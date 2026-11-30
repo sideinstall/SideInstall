@@ -250,6 +250,41 @@ pub async fn fetch_bytes(internet: JsDialer, url: String, on_progress: Function)
 }
 
 /// GET text through the internet dialer (sources without CORS headers).
+/// Settings › Network debug › curl: one HTTP/1.1 request through the
+/// page's connection (Tailscale or a Wisp relay), with a `curl -v`-style
+/// trace sent to `on_trace(kind, line)` as it happens: `*` connection steps,
+/// `>` the request head, `<` each answer head. `headers` is JSON
+/// `[[name, value], …]`. Resolves with `{status, headers, text, bytes}`;
+/// `text` is the body as UTF-8 (invalid bytes replaced). No redirects are
+/// followed; bodies over 4 MiB fail.
+#[wasm_bindgen(js_name = httpDebug)]
+pub async fn http_debug(
+    dialer: JsDialer,
+    method: String,
+    url: String,
+    headers: String,
+    body: Vec<u8>,
+    on_trace: Function,
+) -> Result<String, JsValue> {
+    let headers: Vec<(String, String)> =
+        serde_json::from_str(&headers).map_err(|e| step_error("curl", "bad_headers", e))?;
+    let http = http_client(dialer)
+        .with_timeout(std::time::Duration::from_secs(30))
+        .with_max_body(4 << 20);
+    let req = siw_http::Request { method, url, headers, body };
+    let mut trace = |kind: char, line: &str| {
+        let _ = on_trace.call2(&JsValue::NULL, &JsValue::from_str(&kind.to_string()), &JsValue::from_str(line));
+    };
+    let resp = http.send_traced(req, &mut trace).await.map_err(|e| step_error("curl", "failed", e))?;
+    Ok(json!({
+        "status": resp.status,
+        "headers": resp.headers,
+        "text": String::from_utf8_lossy(&resp.body),
+        "bytes": resp.body.len(),
+    })
+    .to_string())
+}
+
 #[wasm_bindgen(js_name = fetchText)]
 pub async fn fetch_text(internet: JsDialer, url: String) -> Result<String, JsValue> {
     let http = http_client(internet);
