@@ -156,6 +156,9 @@ describe("tailscale-dialer", () => {
       joined.set(w, off);
       off += w.length;
     }
-    expect(joined).toEqual(data);
+    // Not toEqual: deep-comparing 600 KiB element by element takes seconds
+    // and made this test time out under load.
+    expect(joined.length).toBe(data.length);
+    expect(joined.findIndex((b, i) => b !== data[i])).toBe(-1);
   });
 });
