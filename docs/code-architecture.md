@@ -405,6 +405,27 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 
 還沒寫：M4 的串流簽署和續傳、大檔案提醒（目前 IPA 整包放在記憶體裡簽），M7。
 
+### 換掉 gVisor 的評估（2026-12-01）
+
+目標：網頁的 Tailscale 連線能直接收發 TCP、UDP、ICMP，能設 TTL，收得到 ICMP unreachable 和 RST；最好也更小。現在的 tailscale-web 0.1.18 只開放 `dialTCP`、`listenTCP`、`fetch` 和 Tailscale 自己的 ICMP ping，netstack 是 gVisor。
+
+**A：改用 tailscale-rs（Tailscale 官方的 Rust 實作，BSD-3，0.7.1）。目前不行。**
+- README 明列不支援出口節點和 subnet router（使用和提供都不支援），也沒有 MagicDNS。模式 A 正好靠這兩個：Apple 的流量走出口節點，小幫手和 iPhone 的區網走 subnet route。
+- 逐一對 wasm32 編譯（getrandom 開好 `js`／`wasm_js` 之後）：`ts_keys`、`ts_noise`、`ts_tunnel`（WireGuard）、`ts_netstack_smoltcp`、`ts_control_serde`、`ts_transport` 可以；`ts_control_noise`、`ts_dataplane` 只是 workspace 的 tokio 開了 `rt-multi-thread`；`ts_derp`、`ts_control`、`ts_runtime`、`tailscale` 用了 `tokio::net`、hyper-util、aws-lc-rs 和 async-io，上不了 wasm。
+- 程式結構其實適合換傳輸：DERP 的 client 對 IO 是泛型，frame 編解碼獨立；控制平面的撥號集中在 `control_dialer.rs`，Noise 握手吃一般串流。等它支援出口節點和 subnet router 再回頭看。
+
+**C：Go 保留 Tailscale 和 WireGuard，netstack 換掉。** 實測 tailscale-web（GitHub 版，原版 tailscale.com v1.102.3，拿掉作者 fork 才有的 WebRTC）：
+
+| 編法 | 大小 | gzip |
+|---|---|---|
+| 原樣 | 32.3 MB | 7.5 MB |
+| 拿掉 `netstack.Create`（gVisor 的 netstack） | 28.0 MB | 6.6 MB |
+
+- 只省 13%：gVisor 的核心（`tcpip/stack` 等）還被 tailscale 的 `tstun`、`ipnlocal`、`netstack/gro` 引用，要完全拿掉得改 tailscale 本體。大小主要在 tailscale 的 LocalBackend、Go 的 runtime、加密和 net/http。
+- 換掉的方法：給 `wgengine` 一個自訂的 tun 裝置，IP 封包經 JS 交給 engine 裡的 smoltcp（`ts_netstack_smoltcp` 能編成 wasm32）。出口節點和 subnet route 是 WireGuard 依 AllowedIPs 做的路由，不靠 netstack，所以都還在。要另外處理 DNS（現在網際網路主機名稱是 Go 的 resolver 經 netstack 查的）。
+- smoltcp 有 TCP、UDP、ICMP、raw socket，每個 socket 可設 hop limit（TTL）；ICMP socket 綁在 `IcmpEndpoint::Udp(port)` 就收得到那個 UDP 埠的 ICMP 錯誤（traceroute 用）；TCP 收到 RST 會進 Closed。
+- 另一條便宜的路（C0）：保留 gVisor，只 fork tailscale-web 開放更多 API。Go 那邊 `dialer.NetstackDialUDP` 已經接好，只差 JS 綁定；ICMP、TTL 和錯誤事件要直接用 gVisor 的 tcpip API 寫。
+
 ### 取得 pairing file 進度（2026-11-30）
 
 - [x] engine：`pairViaHelper`（`pair_host.rs`）用 idevice 0.1.68 的 `PairableHost` 跑 pair-setup。idevice 已經有完整的 responder（handshake、SRP 伺服器端、M1–M6、TXT 記錄、authTag），不用自己移植。mDNS 封包（`mdns.rs`）參考 BariStore 的格式（MIT）。
