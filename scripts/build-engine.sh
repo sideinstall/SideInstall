@@ -11,6 +11,23 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 profile="${PROFILE:-release}"
 
 cd "$root"
+
+# Panic messages carry source paths. Map the local ones (home folder,
+# checkout) to neutral prefixes so the published WASM doesn't show them.
+# CARGO_ENCODED_RUSTFLAGS (0x1f-separated) survives spaces in paths; it
+# replaces RUSTFLAGS, so pass extra flags through SIW_RUSTFLAGS.
+# rustc applies the last matching rule, so the most specific comes last.
+sep="$(printf '\037')"
+flags="--remap-path-prefix=$HOME=/home"
+flags="$flags$sep--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+flags="$flags$sep--remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+flags="$flags$sep--remap-path-prefix=$root=/siw"
+for extra in ${SIW_RUSTFLAGS:-}; do
+  flags="$flags$sep$extra"
+done
+CARGO_ENCODED_RUSTFLAGS="$flags"
+export CARGO_ENCODED_RUSTFLAGS
+
 if [ "$profile" = "release" ]; then
   cargo build -p siw-engine --target wasm32-unknown-unknown --release
 else
