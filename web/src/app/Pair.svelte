@@ -46,7 +46,8 @@
 
   // The helpers live on the website (sideinstall/sideinstall.github.io), whatever origin this page is on.
   const HELPERS = "https://sideinstall.github.io";
-  const command = `curl -fsSL ${HELPERS}/pair-helper.sh | sh`;
+  const command = `curl -fsSL ${HELPERS}/helper.sh | sh`;
+  const shellCommand = `curl -fsSL ${HELPERS}/pair-helper.sh | sh`;
   const swiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
   const helper = $derived(parseHostPort(helperHost, HELPER_PORT));
@@ -234,10 +235,17 @@
     </div>
     <small class="muted">{t("pair.step1Hint")}</small>
     <details>
-      <summary>{t("pair.swiftTitle")}</summary>
+      <summary>{t("pair.otherTitle")}</summary>
+      <p class="muted">{t("pair.shellHint")}</p>
+      <input class="mono" type="text" readonly value={shellCommand} aria-label={t("pair.shellHint")} />
       <p class="muted">{t("pair.swiftHint")}</p>
-      <input class="mono" type="text" readonly value={swiftCommand} aria-label={t("pair.swiftTitle")} />
-      <p><a href={`${HELPERS}/pair-helper.swift`} target="_blank" rel="noopener">pair-helper.swift</a> · <a href={`${HELPERS}/pair-helper.sh`} target="_blank" rel="noopener">pair-helper.sh</a></p>
+      <input class="mono" type="text" readonly value={swiftCommand} aria-label={t("pair.swiftHint")} />
+      <p>
+        <a href={`${HELPERS}/helper.sh`} target="_blank" rel="noopener">helper.sh</a> ·
+        <a href={`${HELPERS}/pair-helper.sh`} target="_blank" rel="noopener">pair-helper.sh</a> ·
+        <a href={`${HELPERS}/pair-helper.swift`} target="_blank" rel="noopener">pair-helper.swift</a> ·
+        <a href="https://github.com/sideinstall/SideInstall/tree/main/tools/pair-helper" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
+      </p>
     </details>
   </section>
 

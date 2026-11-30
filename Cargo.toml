@@ -6,6 +6,7 @@ members = [
   "crates/siw-apple",
   "crates/siw-sign",
   "crates/siw-engine",
+  "tools/pair-helper",
 ]
 
 [workspace.package]

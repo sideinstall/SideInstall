@@ -152,14 +152,21 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 
 2026-11-30 決定做進網頁（「取得 pairing file」分頁）。iOS 27 的「設定 › 隱私權與安全性 › 開發者模式 › 與…配對」只列出同一個 Wi-Fi 上廣播 `_remotepairing-pairable-host._tcp` 的主機，而且是 iPhone 主動連到那台主機。Safari 送不了多播，也收不了連入的連線，所以只有這兩件事交給區網裡的一台電腦或 VM，其他都在網頁裡。
 
-- **mDNS relay（配對小幫手）**：一定要跟 iPhone 在同一個 L2 網路（同一個 Wi-Fi／區網），多播才到得了。2026-11-30 決定：不另開 repo，放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），只有兩個檔案，複製貼上就能用：
-  - `pair-helper.sh`：POSIX sh 加 socat。給 Linux、橋接網路的 Linux VM、Android Termux、WSL1（WSL2 在 NAT 後面，不行）。用 socat 送出網頁產生的 mDNS 封包。
-  - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。
+- **mDNS relay（配對小幫手）**：一定要跟 iPhone 在同一個 L2 網路（同一個 Wi-Fi／區網），多播才到得了。網站上有三個版本，網頁第 1 步給的是 Rust 版：
+  - Rust 版（2026-12-01，原始碼在 `tools/pair-helper`）：一個免安裝的靜態執行檔，`curl -fsSL https://sideinstall.github.io/helper.sh | sh` 會依系統下載 `helper/pair-helper-linux-x86_64`、`-linux-aarch64` 或 `-macos`（universal）再執行。跟 shell 版一樣用 50891 給網頁、50890 給 iPhone，差別是：
+    - 可以選網卡：`--iface NAME`（可重複）、`--all`、`--list`。沒指定時用網頁連進來的那張網卡；那張是 Tailscale 這類通道時，改用所有區網網卡（跳過 lo、utun、tailscale、docker 這類）。
+    - mDNS 封包自己產生，不送網頁給的那包：A／AAAA 放所選網卡的 IPv4 和最多 2 個公網或 ULA 的 IPv6（網頁連進來的那個排第一），埠是真的聽到的埠（50890 被佔走時改用系統給的）。網頁給的那包只用來取服務名稱和 TXT。結束時（含 Ctrl+C）送 goodbye。
+    - 每張網卡各送一次：IPv4 用 `IP_MULTICAST_IF`，IPv6 用網卡 index 送 ff02::fb，TTL／hop limit 255。
+    - 依賴只有 socket2、if-addrs、ctrlc。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
+  - 另外兩個版本放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），複製貼上就能用：
+    - `pair-helper.sh`：POSIX sh 加 socat。給 Linux、橋接網路的 Linux VM、Android Termux、WSL1（WSL2 在 NAT 後面，不行）。用 socat 送出網頁產生的 mDNS 封包。
+    - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。
   - 流程：
-    1. 開一個 TCP 埠（50891）給網頁連。shell 版另開 50890 給 iPhone 連；Swift 版的埠由系統決定。
+    1. 開一個 TCP 埠（50891）給網頁連。Rust 版和 shell 版另開 50890 給 iPhone 連；Swift 版的埠由系統決定。
     2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。shell 版每 2 秒廣播一次；Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
     3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
-  - 兩個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；shell 版也在 Ubuntu 的 dash 下測過。
+  - 三個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；shell 版也在 Ubuntu 的 dash 下測過，Rust 的 Linux aarch64 版在 Debian 容器裡跑到 M4。Rust 版在 Termux（Android 的 musl 靜態執行檔、列網卡）和 WSL1 上還沒測過。
+  - 協定（第 1 版，`pair_host.rs` 開頭有格式）：網頁連上後先送 `SIWH`、版本、網卡 IPv4、announce 和 goodbye 兩包 mDNS；小幫手開始廣播時回 `SIWA` 加版本字串（shell 和 Swift 版是 `1`，Rust 版是 `rust 0.1.0`），iPhone 連進來時回 `SIWD` 加 iPhone 的 IP，之後原樣互轉，出錯回 `SIWE` 加訊息。Rust 版不用網頁給的網卡 IPv4。
 - **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
 - **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的 subnet router 涵蓋它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。
   - 模式 A 要靠 subnet router：出口節點只負責上網流量，依 Tailscale 的文件和社群說法，它不會轉送到自己那一側的區網，所以 iPhone 自己當出口節點也到不了小幫手。最簡單的是小幫手那台 Linux 也裝 Tailscale，`tailscale set --advertise-routes=<它的網段>`，再到 admin console 核准這個 route；預設的 policy（全部允許）不用另外加規則。網頁的 tailscale-web 已經開著 accept-routes。

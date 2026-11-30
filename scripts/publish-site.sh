@@ -23,12 +23,18 @@ fi
 
 cd "$root"
 npm run build
+sh scripts/build-pair-helper.sh
 
 # Replace the previous build; keep the clone's own files.
-# pair-helper.sh and pair-helper.swift (the mDNS relays) live only in that repo.
+# pair-helper.sh and pair-helper.swift (the shell and Swift mDNS relays) live
+# only in that repo; the Rust one is built here (tools/pair-helper).
 find "$site" -mindepth 1 -maxdepth 1 ! -name .git ! -name README.md ! -name CNAME \
   ! -name pair-helper.sh ! -name pair-helper.swift -exec rm -rf {} +
 cp -R web/dist/. "$site/"
+# The Rust pairing helper: binaries under helper/, the installer as helper.sh.
+mkdir -p "$site/helper"
+cp target/pair-helper-dist/pair-helper-* "$site/helper/"
+cp tools/pair-helper/install.sh "$site/helper.sh"
 # Serve files as they are (no Jekyll).
 touch "$site/.nojekyll"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"

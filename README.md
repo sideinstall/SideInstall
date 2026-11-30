@@ -64,7 +64,7 @@ sh scripts/publish-site.sh ../sideinstall.github.io
 | Repo | 內容 |
 |---|---|
 | [sideinstall/SideInstall](https://github.com/sideinstall/SideInstall) | 這個 repo：網頁、engine、工具、文件 |
-| [sideinstall/sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) | 建置好的網站，https://sideinstall.github.io （`scripts/publish-site.sh` 產生），以及配對用的區網小幫手 `pair-helper.sh`、`pair-helper.swift` |
+| [sideinstall/sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) | 建置好的網站，https://sideinstall.github.io （`scripts/publish-site.sh` 產生），以及配對用的區網小幫手 `pair-helper.sh`、`pair-helper.swift`（Rust 版的原始碼在這裡的 `tools/pair-helper`，執行檔發佈到網站的 `helper/`） |
 | [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy) | Wisp relay（模式 B）：放在 iPhone 連得到、又能上網的網路上 |
 | [sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine) | 在網頁裡算 anisette 的選用模組（GPLv2，暫停中） |
 

@@ -123,13 +123,13 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
    npm --workspace web run dev -- --host 0.0.0.0
    ```
 
-   - 小幫手是 sideinstall.github.io 裡的 `pair-helper.swift`（Mac、iPad）或 `pair-helper.sh`（Linux、Termux、WSL1、macOS，要 socat）。兩個都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。
+   - 小幫手是 sideinstall.github.io 裡的 `pair-helper.swift`（Mac、iPad）或 `pair-helper.sh`（Linux、Termux、WSL1、macOS，要 socat），或這個 repo 的 Rust 版（`cargo run -p siw-pair-helper`，加 `-- --iface en0` 指定網卡，`-- --list` 列出網卡）。都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。
    - `wispproxy --dev` 聽 `0.0.0.0:8790`，放行這台 Mac 所在的私有網段（49152–65535 埠：小幫手和 iPhone）、Apple 和 anisette 主機；只接受從 localhost 或 `http://<這台 Mac 的私有 IP>:5173` 載入的網頁。它不放行 127.0.0.1，小幫手的 IP 要填區網 IP。
 3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/settings`，連線方式選「開發用」，網址填 `ws://<Mac 的 IP>:8790/wisp/`。
 4. 到「裝置 › 在這裡配對」，填小幫手的 IP，按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
 5. 配對完成後 iPhone 會加進「裝置」頁，也可以下載 pairing file。
 
-沒有 iPhone 時，可以用假 iPhone 測前半段。shell 版小幫手的 iPhone 埠固定是 50890；Swift 版的埠由系統決定，先用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 找到執行個體，再用 `dns-sd -L <執行個體> _remotepairing-pairable-host._tcp local.` 查埠：
+沒有 iPhone 時，可以用假 iPhone 測前半段。Rust 版和 shell 版小幫手的 iPhone 埠是 50890（Rust 版被佔走時會印出改用的埠）；Swift 版的埠由系統決定，先用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 找到執行個體，再用 `dns-sd -L <執行個體> _remotepairing-pairable-host._tcp local.` 查埠：
 
 ```bash
 cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
@@ -180,4 +180,18 @@ iOS 的 Tailscale 不能當 subnet router，出口節點又不會轉送到它自
 2. 小幫手啟動時會印出 `[IPv6]:50891`（shell 版需要這台有 IPv6，listener 會同時收 IPv4 和 IPv6；Swift 版本來就同時收）。
 3. 「在這裡配對」的小幫手位址填 `[IPv6]:50891`（或直接貼 IPv6 位址）。網頁會在 mDNS 廣播裡放 AAAA 記錄，iPhone 經 IPv6 連小幫手；告訴小幫手的網卡是 0.0.0.0，讓它用預設網卡送廣播。
 
-在 Mac 上用 `::1` 測過一整條：網頁（`examples/pair_page`）→ shell 小幫手 → 假 iPhone，跟 IPv4 一樣跑到 M4。
+在 Mac 上用 `::1` 測過一整條：網頁（`examples/pair_page`）→ shell 小幫手 → 假 iPhone，跟 IPv4 一樣跑到 M4。Rust 版也一樣；它不管網頁給的網卡，自己把所選網卡的 IPv4 和最多 2 個 IPv6 放進 A／AAAA（`dns-sd -G v4v6 <主機名>` 看得到）。
+
+## 14. Rust 版小幫手
+
+```bash
+cargo test -p siw-pair-helper
+```
+
+```bash
+sh scripts/build-pair-helper.sh
+```
+
+- 建好的檔案在 `target/pair-helper-dist/`。`publish-site.sh` 會先跑這支，再放到網站的 `helper/`，`tools/pair-helper/install.sh` 放成網站的 `helper.sh`。
+- 在本機試安裝腳本，不從網站下載：`SIW_HELPER_BASE=file://$PWD/target/pair-helper-dist sh tools/pair-helper/install.sh --list`。
+- Linux 版可以在 Docker 裡跑（要把 50890、50891 對應出來；容器裡的 mDNS 到不了實體網路，只能測連線那一段）。
