@@ -6,14 +6,7 @@
   import { t } from "../lib/i18n";
   import { app, saveState } from "../state/app-state.svelte";
   import type { DeviceRecord } from "../state/types";
-  import {
-    connectDevice,
-    findOnTailnet,
-    importPairingFile,
-    removeDevice,
-    tailnetCandidates,
-    tailnetPeers,
-  } from "./actions";
+  import { connectDevice, importPairingFile, removeDevice, tailnetChoices, tailnetPeers } from "./actions";
   import Pair from "./Pair.svelte";
 
   const s = $derived(app.state);
@@ -21,58 +14,34 @@
   let infos = $state<Record<string, DeviceInfo>>({});
   let errors = $state<Record<string, string>>({});
   let testing = $state<string | null>(null);
-  let finding = $state<string | null>(null);
-  const busy = $derived(testing !== null || finding !== null);
   let adding = $state<"pair" | "import" | null>(null);
 
   let importName = $state("iPhone");
   let importHost = $state("");
   let importError = $state<string | null>(null);
 
-  // Mode A: the tailnet's nodes, to find the iPhone's 100.x.
+  // Mode A: the tailnet's iPhones (or Apple TVs), to pick the device's 100.x.
+  // Only a list: nothing is probed until you test the address you picked.
   const tailnetMode = $derived(s?.connection.mode === "tailscale");
   let peers = $state<TailnetPeer[] | null>(null);
   let peersError = $state<string | null>(null);
-  let findStep = $state<Record<string, string>>({});
-  let found = $state<Record<string, string>>({});
+  let loadingPeers = $state(false);
 
   $effect(() => {
     if (tailnetMode) void loadPeers();
   });
 
   async function loadPeers() {
+    loadingPeers = true;
     peersError = null;
     try {
       peers = await tailnetPeers();
     } catch (e) {
       peers = null;
       peersError = errorText(e);
-    }
-  }
-
-  async function find(d: DeviceRecord) {
-    finding = d.id;
-    delete errors[d.id];
-    delete found[d.id];
-    delete infos[d.id];
-    try {
-      const r = await findOnTailnet(d, (text) => (findStep[d.id] = text));
-      infos[d.id] = r.info;
-      found[d.id] = t("tailnet.found", { name: r.peer.name, ip: r.peer.ip, port: r.port });
-    } catch (e) {
-      errors[d.id] = errorText(e);
     } finally {
-      finding = null;
-      delete findStep[d.id];
-      void loadPeers();
+      loadingPeers = false;
     }
-  }
-
-  /** After pairing in Mode A, look for the new iPhone's tailnet address right away. */
-  function paired() {
-    adding = null;
-    const d = devices.find((x) => x.id === s?.currentDeviceId);
-    if (tailnetMode && d) void find(d);
   }
 
   async function test(d: DeviceRecord) {
@@ -142,30 +111,30 @@
           {#if tailnetMode}
             <div class="tailnet">
               {#if peers}
-                {@const choices = tailnetCandidates(d, peers)}
-                {#if choices.length}
-                  <small class="muted">{t("tailnet.pick")}</small>
-                  <div class="chips">
-                    {#each choices as p (p.ip)}
-                      <button
-                        type="button"
-                        class="chip"
-                        class:active={d.host === p.ip}
-                        disabled={busy}
-                        onclick={() => setHost(d, p.ip)}
-                      >
-                        {p.name} <span class="mono">{p.ip}</span>
-                      </button>
-                    {/each}
-                  </div>
-                {:else}
-                  <small class="muted">{t("tailnet.noIphone")}</small>
-                {/if}
+                {@const choices = tailnetChoices(d, peers)}
+                <small class="muted">{choices.length ? t("tailnet.pick") : t("tailnet.noIphone")}</small>
+                <div class="chips">
+                  {#each choices as p (p.ip)}
+                    <button
+                      type="button"
+                      class="chip"
+                      class:active={d.host === p.ip}
+                      class:offline={!p.online}
+                      disabled={testing !== null}
+                      onclick={() => setHost(d, p.ip)}
+                    >
+                      {p.name} <span class="mono">{p.ip}</span>{#if !p.online}<span class="tag">{t("tailnet.offline")}</span>{/if}
+                    </button>
+                  {/each}
+                  <button type="button" class="chip refresh" disabled={loadingPeers} onclick={loadPeers}>
+                    {loadingPeers ? t("tailnet.loading") : t("tailnet.refresh")}
+                  </button>
+                </div>
               {:else if peersError}
                 <small class="muted">{peersError}</small>
+              {:else if loadingPeers}
+                <small class="muted">{t("tailnet.connecting")}</small>
               {/if}
-              {#if findStep[d.id]}<small class="muted">{findStep[d.id]}</small>{/if}
-              {#if found[d.id]}<p class="ok">{found[d.id]}</p>{/if}
             </div>
           {/if}
           {#if infos[d.id]}
@@ -178,14 +147,9 @@
           {/if}
           {#if errors[d.id]}<p class="bad">{errors[d.id]}</p>{/if}
           <div class="actions">
-            <button class="button small" type="button" disabled={busy || (!d.host && !tailnetMode)} onclick={() => test(d)}>
+            <button class="button small" type="button" disabled={testing !== null || !d.host} onclick={() => test(d)}>
               {testing === d.id ? t("devices.testing") : t("devices.test")}
             </button>
-            {#if tailnetMode}
-              <button class="button secondary small" type="button" disabled={busy || !peers} onclick={() => find(d)}>
-                {finding === d.id ? t("tailnet.finding") : t("tailnet.find")}
-              </button>
-            {/if}
             <button class="button secondary small" type="button" onclick={() => remove(d)}>{t("devices.remove")}</button>
           </div>
         </li>
@@ -224,7 +188,7 @@
   </section>
 
   {#if adding === "pair"}
-    <Pair onPaired={paired} />
+    <Pair onPaired={() => (adding = null)} />
   {/if}
 </div>
 
@@ -337,6 +301,20 @@
   .chip.active {
     border-color: var(--accent);
     color: var(--accent);
+  }
+
+  .chip.offline {
+    opacity: 0.6;
+  }
+
+  .chip.refresh {
+    border-style: dashed;
+    color: var(--accent);
+  }
+
+  .tag {
+    margin-left: 6px;
+    font-size: 0.75rem;
   }
 
   .mono {

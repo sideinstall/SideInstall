@@ -29,7 +29,6 @@ export type EngineRequest = { id: number } & (
       params: { bridgeUrl: string; helperHost: string; helperPort: number; devicePort: number; hostName: string };
     }
   | { method: "findPairingPort"; params: { host: string; hint: number } }
-  | { method: "probePairingPorts"; params: { host: string; ports: number[] } }
   | { method: "deviceConnect"; params: { target: DeviceTarget } }
   | { method: "deviceForget"; params: { deviceId: string } }
   | { method: "deviceListApps"; params: { target: DeviceTarget } }
@@ -303,7 +302,7 @@ export interface TailnetPeer {
   ip: string;
   /** Node name without the tailnet domain, e.g. "my-iphone". */
   name: string;
-  /** OS as Tailscale reports it ("iOS" for iPhones and iPads, "macOS", …); "" when unknown. */
+  /** OS as Tailscale reports it ("iOS" for iPhones and iPads, "tvOS", "macOS", …); "" when unknown. */
   os: string;
   online: boolean;
 }
@@ -321,8 +320,6 @@ export interface EngineResults {
   s1Connect: S1Result;
   pairViaHelper: PairResult;
   findPairingPort: number;
-  /** The first of the ports that answered RemotePairing, or 0. */
-  probePairingPorts: number;
   deviceConnect: DeviceInfo;
   deviceForget: null;
   deviceListApps: DeviceApp[];

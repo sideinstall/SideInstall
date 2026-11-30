@@ -397,7 +397,7 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 | Apple 帳號（M1） | `siw-apple`：GrandSlam 登入、雙重認證（信任裝置、簡訊、語音、重送）、anisette v3、團隊、憑證、App ID、App Group、描述檔 | 單元測試；原生跑過幾個連 Apple 的測試（不登入） | 用測試 Apple ID 真的登入 |
 | 簽署和安裝（M2） | `siw-sign`：IPA 簽署（SHA-1 + SHA-256 CodeDirectory、CMS 加 WWDR 鏈）、CSR、p12；`installApp`、`refreshApp`（只換描述檔） | 單元測試；簽出來的檔案 `codesign` 結構檢查通過 | 裝到真 iPhone、打開、續簽 |
 | 狀態和提醒（M3） | vault、匯出匯入、App 清單和到期倒數、`.ics`、`navigator.storage.persist()` | vitest 67 項 | Safari 上的 IndexedDB、OPFS |
-| 模式 A（M4 的一部分） | tailscale-web 0.1.18 在 Worker 裡跑，節點狀態存進 StateV1，出口節點選單，登入過就自動連回；在 tailnet 上找 iPhone（`worker/tailnet-peers.ts` 列節點，`probePairingPorts` 敲埠，pair-verify 確認是哪一支） | 編譯、型別檢查 | 在 Safari 裡登入 Tailscale、經 DERP 連 iPhone |
+| 模式 A（M4 的一部分） | tailscale-web 0.1.18 在 Worker 裡跑，節點狀態存進 StateV1，出口節點選單，登入過就自動連回；從 tailnet 的節點清單選 iPhone 的 100.x（`worker/tailnet-peers.ts`：依裝置型號只列 `iOS` 或 `tvOS` 節點，不自動掃描） | 編譯、型別檢查 | 在 Safari 裡登入 Tailscale、經 DERP 連 iPhone |
 | 模式 B（M5） | WISPProxy：`--listen`、`--tls-cert`、`--acme`、`--tailnet`、`--dev` | `go test`、和 Rust `relay-config` 對同一份設定的互通測試 14 項、本機 `--dev` 端對端 | `--acme`、`--tailnet`、iPhone Safari 經 relay 安裝 |
 | 來源（M6） | AltStore／SideStore source、版本比較、更新偵測 | vitest | 真的來源和下載（GitHub Releases 沒有 CORS 時改走 engine） |
 

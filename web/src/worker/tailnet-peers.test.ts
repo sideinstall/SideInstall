@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isApplePhoneOs, parseStatusLine, rankCandidates, tailnetPeers } from "./tailnet-peers";
+import { modelFamily, osFamily, parseStatusLine, pickList, tailnetPeers } from "./tailnet-peers";
 
 // Shaped like `tailscale status`: IP, name, owner, OS, detail.
 const STATUS = [
@@ -72,27 +72,52 @@ describe("tailnetPeers", () => {
   });
 });
 
-describe("isApplePhoneOs", () => {
-  it("matches iOS and iPadOS only", () => {
-    expect(["iOS", "ios", "iPadOS"].every(isApplePhoneOs)).toBe(true);
-    expect(["macOS", "tvOS", "", "linux"].some(isApplePhoneOs)).toBe(false);
+describe("osFamily and modelFamily", () => {
+  it("knows the OS names Tailscale reports for Apple devices", () => {
+    expect(["iOS", "ios", "iPadOS"].map(osFamily)).toEqual(["ios", "ios", "ios"]);
+    expect(osFamily("tvOS")).toBe("tvos");
+    expect(["macOS", "linux", "android", "js", ""].map(osFamily)).toEqual([null, null, null, null, null]);
+  });
+
+  it("maps device models to the same families", () => {
+    expect(["iPhone17,1", "iPad16,3", "iPod9,1"].map(modelFamily)).toEqual(["ios", "ios", "ios"]);
+    expect(modelFamily("AppleTV14,1")).toBe("tvos");
+    expect(["", "Watch7,1", "AudioAccessory6,1"].map(modelFamily)).toEqual([null, null, null]);
   });
 });
 
-describe("rankCandidates", () => {
-  const peers = tailnetPeers(ROUTES, STATUS, ["100.100.1.1"]);
+describe("pickList", () => {
+  const peers = [
+    ...tailnetPeers(ROUTES, STATUS, ["100.100.1.1"]),
+    { ip: "100.100.1.7", name: "work-phone", os: "iOS", online: true },
+    { ip: "100.100.1.9", name: "living-room", os: "tvOS", online: true },
+  ];
+  const names = (list: { name: string }[]) => list.map((p) => p.name);
 
-  it("keeps online iPhones and iPads, closest name first", () => {
-    expect(rankCandidates(peers, "My iPhone", "").map((p) => p.name)).toEqual(["my-iphone"]);
+  it("offers an iPhone the iOS nodes: current address, then online, then closest name", () => {
+    expect(names(pickList(peers, { name: "My iPhone", model: "iPhone17,1", host: "" }))).toEqual([
+      "my-iphone",
+      "work-phone",
+      "old-ipad",
+    ]);
+    expect(names(pickList(peers, { name: "My iPhone", model: "iPhone17,1", host: "100.100.1.4" }))[0]).toBe("old-ipad");
   });
 
-  it("puts the remembered address first", () => {
-    const more = [...peers, { ip: "100.100.1.7", name: "work-phone", os: "iOS", online: true }];
-    expect(rankCandidates(more, "My iPhone", "100.100.1.7").map((p) => p.name)).toEqual(["work-phone", "my-iphone"]);
+  it("offers an Apple TV the tvOS nodes", () => {
+    expect(names(pickList(peers, { name: "TV", model: "AppleTV14,1", host: "" }))).toEqual(["living-room"]);
   });
 
-  it("tries every online node when no OS is known", () => {
+  it("offers both when the model is unknown", () => {
+    expect(names(pickList(peers, { name: "iPhone", model: "", host: "" }))).toEqual([
+      "my-iphone",
+      "living-room",
+      "work-phone",
+      "old-ipad",
+    ]);
+  });
+
+  it("offers every node when no OS is known", () => {
     const noOs = peers.map((p) => ({ ...p, os: "" }));
-    expect(rankCandidates(noOs, "iPhone", "").map((p) => p.name)).toEqual(["my-iphone", "home-mac", "new-phone"]);
+    expect(pickList(noOs, { name: "x", model: "iPhone17,1", host: "" })).toHaveLength(peers.length);
   });
 });

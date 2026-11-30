@@ -82,9 +82,29 @@ export function tailnetPeers(routes: RouteEntry[], statusText: string, selfIps: 
   return [...peers.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** iOS and iPadOS nodes (Tailscale reports both as "iOS"). */
-export function isApplePhoneOs(os: string): boolean {
-  return /^(ios|ipados)$/i.test(os);
+// --- which nodes to offer -------------------------------------------------------
+//
+// The only device type a tailnet node shows is the OS its Tailscale reports
+// (Hostinfo.OS): "iOS" for iPhones and iPads alike (the iOS app runs on
+// both), "tvOS" for Apple TV. Apple Watch, HomePod and other Apple devices
+// without the Tailscale app never join a tailnet, so they never show up.
+// The device record knows its own type: pairing gives its model
+// ("iPhone17,1", "iPad16,3", "AppleTV14,1").
+
+export type AppleOsFamily = "ios" | "tvos";
+
+/** The Apple OS family of a node's reported OS, or null for anything else. */
+export function osFamily(os: string): AppleOsFamily | null {
+  if (/^(ios|ipados)$/i.test(os)) return "ios";
+  if (/^tvos$/i.test(os)) return "tvos";
+  return null;
+}
+
+/** The OS family a device model runs; null when the model is unknown (e.g. an imported pairing file). */
+export function modelFamily(model: string): AppleOsFamily | null {
+  if (/^(iPhone|iPad|iPod)/.test(model)) return "ios";
+  if (/^AppleTV/.test(model)) return "tvos";
+  return null;
 }
 
 /** How alike a device name and a node name are ("Jo's iPhone" and "jos-iphone": very). */
@@ -98,14 +118,21 @@ function nameScore(device: string, node: string): number {
 }
 
 /**
- * Where to look for an iPhone: the online iPhone/iPad nodes (all online
- * nodes when the status gave no OS at all), the remembered address first,
- * then names closest to the device's.
+ * Nodes to offer as a device's address: those running its OS family (iOS
+ * and tvOS when its model is unknown), or every node when the status text
+ * gave no OS at all. The current address first, then online before
+ * offline, then the closest names.
  */
-export function rankCandidates(peers: TailnetPeer[], deviceName: string, currentHost: string): TailnetPeer[] {
-  const online = peers.filter((p) => p.online);
+export function pickList(peers: TailnetPeer[], device: { name: string; model: string; host: string }): TailnetPeer[] {
+  const family = modelFamily(device.model);
   const anyOs = peers.some((p) => p.os);
-  const pool = anyOs ? online.filter((p) => isApplePhoneOs(p.os)) : online;
-  const score = (p: TailnetPeer) => (p.ip === currentHost ? 10 : 0) + nameScore(deviceName, p.name);
-  return [...pool].sort((a, b) => score(b) - score(a));
+  const pool = anyOs
+    ? peers.filter((p) => {
+        const f = osFamily(p.os);
+        return f !== null && (family === null || f === family);
+      })
+    : peers;
+  const score = (p: TailnetPeer) =>
+    (p.ip === device.host ? 100 : 0) + (p.online ? 10 : 0) + nameScore(device.name, p.name);
+  return [...pool].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
 }

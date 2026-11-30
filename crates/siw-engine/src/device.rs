@@ -388,17 +388,6 @@ async fn knock(dialer: &Dialer, host: &str, port: u16) -> Knock {
     }
 }
 
-/// Knocks these ports all at once and returns the first (in the given order)
-/// that answers RemotePairing, or 0. A quick check for "is this host an
-/// iPhone at all", e.g. on each tailnet peer, without findPairingPort's scan.
-#[wasm_bindgen(js_name = probePairingPorts)]
-pub async fn probe_pairing_ports(dialer: JsDialer, host: String, ports: Vec<u16>) -> u16 {
-    let dialer = Dialer::new(dialer);
-    let ports: Vec<u16> = ports.into_iter().filter(|p| *p != 0 && *p != LOCKDOWN_PORT).take(PROBE_PARALLEL).collect();
-    let results = futures::future::join_all(ports.iter().map(|p| knock(&dialer, &host, *p))).await;
-    ports.iter().zip(results).find(|(_, r)| *r == Knock::Answered).map(|(p, _)| *p).unwrap_or(0)
-}
-
 /// Finds the RemotePairing port: the hint, 49152, then upward (iOS gives
 /// ports out in order), 32 at a time, stopping after a long silent run
 /// (siboot's parameters; docs/architecture.md §5.2).
