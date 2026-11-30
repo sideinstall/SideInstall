@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelFamily, osFamily, parseStatusLine, pickList, tailnetPeers } from "./tailnet-peers";
+import { modelFamily, osFamily, parseStatusLine, pickList, suggestHost, tailnetPeers } from "./tailnet-peers";
 
 // Shaped like `tailscale status`: IP, name, owner, OS, detail.
 const STATUS = [
@@ -119,5 +119,34 @@ describe("pickList", () => {
   it("offers every node when no OS is known", () => {
     const noOs = peers.map((p) => ({ ...p, os: "" }));
     expect(pickList(noOs, { name: "x", model: "iPhone17,1", host: "" })).toHaveLength(peers.length);
+  });
+});
+
+describe("suggestHost", () => {
+  const peers = [
+    { ip: "100.100.1.2", name: "iphone171", os: "iOS", online: true },
+    { ip: "100.100.1.3", name: "home-mac", os: "macOS", online: true },
+    { ip: "100.100.1.7", name: "work-phone", os: "iOS", online: false },
+    { ip: "100.100.1.9", name: "living-room", os: "tvOS", online: true },
+  ];
+  const iphone = { name: "My iPhone", model: "iPhone17,1" };
+
+  it("takes the exit node when it is an Apple device of the device's kind", () => {
+    expect(suggestHost(peers, iphone, "100.100.1.2")).toBe("100.100.1.2");
+    expect(suggestHost(peers, { name: "TV", model: "AppleTV14,1" }, "100.100.1.9")).toBe("100.100.1.9");
+  });
+
+  it("does not take a non-Apple exit node; falls back to an online Apple node", () => {
+    expect(suggestHost(peers, iphone, "100.100.1.3")).toBe("100.100.1.2");
+    expect(suggestHost(peers, iphone)).toBe("100.100.1.2");
+  });
+
+  it("guesses nothing when no node is known to be an Apple device", () => {
+    expect(suggestHost(peers.map((p) => ({ ...p, os: "" })), iphone, "100.100.1.3")).toBe("");
+    expect(suggestHost([], iphone)).toBe("");
+  });
+
+  it("accepts any Apple kind when the model is unknown", () => {
+    expect(suggestHost(peers, { name: "", model: "" }, "100.100.1.9")).toBe("100.100.1.9");
   });
 });

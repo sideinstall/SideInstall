@@ -7,7 +7,9 @@
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
   import { pairingStore } from "../state/pairing.svelte";
-  import { addPairedDevice, connectionReady } from "./actions";
+  import { app } from "../state/app-state.svelte";
+  import { addPairedDevice, connectionReady, networkPeers } from "./actions";
+  import HostPicker from "./HostPicker.svelte";
 
   let { onPaired }: { onPaired?: () => void } = $props();
 
@@ -19,9 +21,16 @@
 
   const isIpv4 = (s: string) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s);
   // Only non-secret fields are remembered.
-  const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as { helperHost?: string };
+  const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as { helperHost?: string; deviceHost?: string };
 
   let helperHost = $state(saved.helperHost ?? (isIpv4(location.hostname) ? location.hostname : ""));
+  /** The address to keep for the device after pairing (e.g. its tailnet 100.x); empty = the Wi-Fi IP seen while pairing. */
+  let deviceHost = $state(saved.deviceHost ?? "");
+  /** How the page reaches the helper, for the status line ("Tailscale exit node iphone171"). */
+  let route = $state("");
+  let startedAt = $state(0);
+  let now = $state(Date.now());
+  let failedWhile = $state<Stage>("idle");
   let stage = $state<Stage>("idle");
   let code = $state("");
   let deviceIp = $state("");
@@ -40,8 +49,25 @@
   const canStart = $derived(!running && isIpv4(helperHost.trim()) && connectionReady());
 
   $effect(() => {
-    localStorage.setItem("siw.pair", JSON.stringify({ helperHost }));
+    localStorage.setItem("siw.pair", JSON.stringify({ helperHost, deviceHost }));
   });
+
+  // A ticking clock while connecting, so a slow dial doesn't look like nothing.
+  $effect(() => {
+    if (!running) return;
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived(running ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0);
+
+  async function describeRoute(): Promise<string> {
+    const mode = app.state?.connection.mode;
+    if (mode === "tailscale") {
+      const list = await networkPeers().catch(() => null);
+      return list?.exitNodeName ? t("pair.route.exit", { exit: list.exitNodeName }) : t("pair.route.tailnet");
+    }
+    return mode === "wisp" ? t("pair.route.wisp") : t("pair.route.dev");
+  }
 
   $effect(() => {
     if (!video) return;
@@ -58,8 +84,7 @@
         stage = "advertising";
         board?.show({
           title: t("pip.advertising.title"),
-          big: t("pip.advertising.big"),
-          small: t("pip.advertising.small", { name: HOST_NAME }),
+          steps: [t("pip.path.settings"), t("pip.path.privacy"), t("pip.path.devMode"), t("pip.path.pair", { name: HOST_NAME })],
         });
         break;
       case "device_connected":
@@ -84,9 +109,15 @@
     result = null;
     code = "";
     deviceIp = "";
+    failedWhile = "idle";
     pipUnavailable = !(board?.enter() ?? false);
-    board?.show({ title: t("pip.connecting") });
+    startedAt = now = Date.now();
     stage = "connecting";
+    board?.show({ title: t("pip.connecting"), big: helperHost.trim(), small: t("pip.connectingSmall") });
+    void describeRoute().then((r) => {
+      route = r;
+      if (stage === "connecting") board?.show({ title: t("pip.connecting"), big: helperHost.trim(), small: r });
+    });
     void run();
   }
 
@@ -109,9 +140,10 @@
         deviceName: r.device.name,
         bridgeUrl: "",
       };
-      await addPairedDevice(r);
+      await addPairedDevice(r, deviceHost.trim());
     } catch (e) {
       const err = e instanceof EngineCallError ? e : new EngineCallError({ message: String(e) });
+      failedWhile = stage;
       stage = "failed";
       failure = describe(err);
       board?.show({ title: t("pip.failed.title"), small: t("pip.failed.small") });
@@ -163,7 +195,7 @@
   const stageText = $derived.by(() => {
     switch (stage) {
       case "connecting":
-        return t("pair.stage.connecting");
+        return t("pair.stage.connecting", { host: helperHost.trim(), port: HELPER_PORT, route: route || "…", s: elapsed });
       case "advertising":
         return t("pair.stage.advertising", { name: HOST_NAME });
       case "device":
@@ -211,6 +243,15 @@
       />
       <small class="muted">{t("pair.helperHint")}</small>
     </label>
+    <HostPicker
+      value={deviceHost}
+      device={{ name: "", model: "" }}
+      label={t("pair.deviceHost")}
+      hint={t("pair.deviceHostHint")}
+      placeholder={t("pair.deviceHostPlaceholder")}
+      disabled={running}
+      onchange={(h) => (deviceHost = h)}
+    />
     {#if !connectionReady()}
       <p class="warn">{t("pair.needConnection")}</p>
     {/if}
@@ -237,6 +278,11 @@
     {/if}
     {#if failure}
       <p class="bad" aria-live="polite">{failure}</p>
+      {#if failedWhile === "connecting"}
+        <p class="muted">{t("pair.hint.reach", { host: helperHost.trim(), route: route || "…" })}</p>
+        <p class="muted">{t("pair.hint.capture")}</p>
+        <code class="mono capture">sudo tcpdump -ni any 'tcp port {HELPER_PORT} or udp port 5353'</code>
+      {/if}
     {/if}
   </section>
 
@@ -244,6 +290,9 @@
     <section class="card step" aria-live="polite">
       <h2 class="ok">{t("pair.result", { name: result.device.name, model: result.device.model })}</h2>
       <p class="muted">{t("pair.resultIp", { ip: result.deviceIp })}</p>
+      {#if deviceHost.trim() && deviceHost.trim() !== result.deviceIp}
+        <p class="muted">{t("pair.resultHost", { host: deviceHost.trim() })}</p>
+      {/if}
       <div class="actions">
         <button class="button" type="button" onclick={download}>{t("pair.download")}</button>
         <button class="button secondary" type="button" onclick={() => onPaired?.()}>{t("pair.done")}</button>
@@ -313,6 +362,15 @@
   .mono {
     font-family: ui-monospace, "SF Mono", Menlo, monospace;
     font-size: 0.85rem;
+  }
+
+  .capture {
+    display: block;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    overflow-wrap: anywhere;
+    user-select: all;
   }
 
   small {

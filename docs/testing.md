@@ -137,15 +137,22 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 
 它扮演 iPhone 那一方，跑 idevice 的 pair-setup，配對碼從標準輸入讀（或加 `--pin-file <檔案>`，等檔案出現再讀）。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁會顯示 `missing string field remotepairing_udid`。到這一步就表示網頁 → Wisp → 小幫手 → iPhone 整條路和配對碼都對了。
 
-## 11. 模式 A：從 tailnet 選 iPhone
+## 11. 模式 A：Tailscale
 
 在 iPhone 的 Safari 上開 https://sideinstall.github.io （或第 10 節的開發伺服器），iPhone 同時開著 Tailscale App。
 
-1. 「設定 › 連線」選 Tailscale，按「連上 Tailscale」並登入。要連 Apple 和區網，再選一個出口節點。登入過之後，重新載入網頁會自動連回 tailnet。
-2. 「裝置」頁的每支裝置底下會列出 tailnet 上同類的節點，點一台就把它的 100.x 填進 IP，再按「連線測試」。網頁不會自己去掃 tailnet 上的節點，只有按「連線測試」才會連你選的那台。
+1. 「設定 › 連線」選 Tailscale。還沒登入過的話，網頁會先在背景準備（下載 tailscale-web、跟控制伺服器要登入網址），準備好之後只有一個「登入 Tailscale」按鈕，點了直接開登入頁；登入完回到原本的分頁。登入網址要等它準備好才開得了：晚於點擊才開的分頁會被當成彈出視窗擋掉，太早開的分頁又會讓 iPhone 上原本這一頁在背景被暫停、等不到網址。
+2. 連上之後選出口節點。清單顯示 tailnet 上的機器名稱（例如 `iphone171`）：iOS 的 Tailscale 讀不到裝置名稱，自己回報的 hostname 一律是 `localhost`，所以不用它。
+3. 「中斷 Tailscale 連線」會停掉這個網頁的節點（換一個新的 engine Worker，因為 tailscale-web 沒有關閉的呼叫），登入資料保留；之後重新載入也不會自動連，直到再按「連上 Tailscale」。
+4. 「裝置」頁、匯入和「在這裡配對」的 IP 欄是選單：tailnet 上同類的節點（iPhone／iPad 是 `iOS`，Apple TV 是 `tvOS`，看裝置型號決定）列在前面，其他主機另一組，也可以自己輸入。位址是空的時候，預設填出口節點（如果它是同類的 Apple 裝置，也就是 iPhone 自己當出口節點的情況），否則填最可能的在線節點。選擇不會連線，按「連線測試」才會連。
 
-怎麼判斷「同類」：tailnet 上唯一看得到的裝置類型，是各節點的 Tailscale 回報的 OS（Hostinfo.OS）。iPhone 和 iPad 都是 `iOS`（同一個 App），Apple TV 是 `tvOS`；Apple Watch、HomePod 這類裝不了 Tailscale 的裝置不會出現在 tailnet 上。裝置記錄本身有配對時拿到的型號（`iPhone17,1`、`iPad16,3`、`AppleTV14,1`），所以 iPhone、iPad 列出 `iOS` 節點，Apple TV 列出 `tvOS` 節點；匯入的 pairing file 不知道型號時兩種都列。在線的排前面，名稱跟裝置名稱接近的再往前。
-
-節點清單來自 tailscale-web 的 `getRoutes()`（每個節點自己的 100.x/32 和名稱）和 `status()` 的文字（OS、在不在線）。`status()` 的格式沒有文件，只照 `tailscale status` 的欄位寬鬆地讀；讀不到任何 OS 時就列出所有節點。
+節點清單來自 tailscale-web 的 `getRoutes()`（每個節點自己的 100.x/32 和名稱）和 `status()` 的文字（OS、在不在線）。`status()` 的格式沒有文件，只照 `tailscale status` 的欄位寬鬆地讀；讀不到任何 OS 時就列出所有節點。Wisp 和開發模式改從 relay 的 `GET /api/peers` 拿清單（WISPProxy；舊版 relay 沒有這個 API，就只能自己輸入）。
 
 還沒驗證：iPhone 的配對埠會不會在 Tailscale 的介面上回應（網頁經 tailnet 連同一支 iPhone 的 100.x）。連線測試在 100.x 上一直失敗的話，多半就是這裡不通，這時改用出口節點或 subnet router 連 iPhone 的區網 IP。
+
+### 配對時連不到小幫手
+
+「在這裡配對」會分階段顯示：連小幫手（目標 IP:50891、經哪條路、秒數）→ 小幫手開始廣播（小窗依序亮起「設定 › 隱私權與安全性 › 開發者模式 › 與 Sideinstall Web 配對」）→ iPhone 連上（輸入密碼）→ 配對碼。卡在第一步，就是網頁連不到小幫手：
+
+- 在小幫手那台抓包：`sudo tcpdump -ni any 'tcp port 50891 or udp port 5353'`。網頁的連線是 TCP 50891，來源是出口節點（或 subnet router）在區網的 IP；mDNS 廣播是 UDP 5353。
+- 模式 A 用 iPhone 當出口節點時，連線是 iPhone 的 Tailscale App 代為發出的。可以先從另一台用同一個出口節點的機器試 `nc -vz <小幫手 IP> 50891`，確認出口節點會轉送到它自己的區網。

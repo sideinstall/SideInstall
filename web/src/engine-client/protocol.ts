@@ -291,14 +291,18 @@ export interface TailscaleStatus extends TailscaleState {
   acceptRoutes?: boolean;
   /** `tailscale status`-style text. */
   text?: string;
-  exitNodes: { id: string; hostName: string; tailscaleIP: string; online: boolean; active: boolean }[];
+  /** hostName is what the node calls itself (iOS always says "localhost"); dnsName is its tailnet machine name. */
+  exitNodes: { id: string; hostName: string; dnsName: string; tailscaleIP: string; online: boolean; active: boolean }[];
   /** The tailnet's other nodes (empty until Tailscale runs). */
-  peers: TailnetPeer[];
+  peers: NetworkPeer[];
 }
 
-/** A node on the tailnet, as tailscale-web reports it. */
-export interface TailnetPeer {
-  /** Its Tailscale IPv4 (100.x.y.z). */
+/**
+ * A host the page can pick as a device's address: a tailnet node (from
+ * tailscale-web) or a host a Wisp relay reports (GET /api/peers).
+ */
+export interface NetworkPeer {
+  /** IPv4: a Tailscale 100.x.y.z, or a LAN address from a relay. */
   ip: string;
   /** Node name without the tailnet domain, e.g. "my-iphone". */
   name: string;

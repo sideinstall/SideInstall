@@ -33,8 +33,12 @@ export class EngineCallError extends Error {
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
 type PromptHandler = (prompt: SecondFactorPrompt) => Promise<SecondFactorAnswer>;
 
+function startWorker(): Worker {
+  return new Worker(new URL("../worker/engine.worker.ts", import.meta.url), { type: "module" });
+}
+
 class Engine {
-  private worker = new Worker(new URL("../worker/engine.worker.ts", import.meta.url), { type: "module" });
+  private worker = startWorker();
   private nextId = 1;
   private nextOp = 1;
   private pending = new Map<number, Pending>();
@@ -45,6 +49,26 @@ class Engine {
   private promptHandler: PromptHandler | null = null;
 
   constructor() {
+    this.attach();
+  }
+
+  /**
+   * Stops the Worker and starts a fresh one: the only way to stop
+   * tailscale-web (it has no shutdown call) and drop every device session.
+   * Calls in flight fail with code "restarted"; the caller sends the
+   * connection settings again.
+   */
+  restart() {
+    this.worker.terminate();
+    for (const p of this.pending.values()) {
+      p.reject(new EngineCallError({ code: "restarted", message: "the engine was restarted" }));
+    }
+    this.pending.clear();
+    this.worker = startWorker();
+    this.attach();
+  }
+
+  private attach() {
     this.worker.onmessage = (ev: MessageEvent<EngineResponse | EngineEvent>) => {
       const msg = ev.data;
       switch (msg.type) {

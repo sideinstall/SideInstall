@@ -8,6 +8,8 @@ export interface BoardText {
   title: string;
   big?: string;
   small?: string;
+  /** A path to follow (e.g. Settings › … › our entry): one step lights up per second, in place of big/small. */
+  steps?: string[];
 }
 
 const WIDTH = 640;
@@ -97,7 +99,7 @@ export class PipBoard {
 
   private paint() {
     const { ctx } = this;
-    const { title, big, small } = this.text;
+    const { title, big, small, steps } = this.text;
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
     ctx.fillStyle = "#fff";
@@ -108,18 +110,30 @@ export class PipBoard {
 
     ctx.font = font(600, 34);
     ctx.fillText(title, WIDTH / 2, 70, WIDTH - 40);
-    if (big) {
+    const secs = Math.floor((Date.now() - this.since) / 1000);
+    if (steps?.length) {
+      // Walk the path: the current step bright, the ones before it dimmer.
+      const lit = secs % (steps.length + 1);
+      const top = 130;
+      const gap = Math.min(52, (HEIGHT - top - 30) / steps.length);
+      steps.forEach((step, i) => {
+        const on = i === lit;
+        ctx.font = font(on ? 700 : 500, on ? 34 : 30);
+        ctx.fillStyle = on ? "#fff" : i < lit ? "#a1a1a6" : "#636366";
+        ctx.fillText(`${i ? "› " : ""}${step}`, WIDTH / 2, top + i * gap, WIDTH - 40);
+      });
+    }
+    if (big && !steps?.length) {
       const digits = /^\d{3} \d{3}$/.test(big);
       ctx.font = font(700, digits ? 124 : 64, digits);
       ctx.fillText(big, WIDTH / 2, digits ? 215 : 200, WIDTH - 40);
     }
-    if (small) {
+    if (small && !steps?.length) {
       ctx.font = font(500, 30);
       ctx.fillStyle = "#d1d1d6";
       ctx.fillText(small, WIDTH / 2, 290, WIDTH - 40);
     }
     // A clock in the corner: it keeps moving while the page runs.
-    const secs = Math.floor((Date.now() - this.since) / 1000);
     ctx.font = font(500, 22);
     ctx.fillStyle = "#8e8e93";
     ctx.textAlign = "right";

@@ -10,7 +10,7 @@
 //   read loosely: the IP is the first column and the OS is whichever column
 //   names a known OS.
 
-import type { TailnetPeer } from "../engine-client/protocol";
+import type { NetworkPeer } from "../engine-client/protocol";
 
 export interface RouteEntry {
   prefix: string;
@@ -60,7 +60,7 @@ export function parseStatusLine(line: string): StatusLine | null {
  * The peers, each with its first tailnet IPv4. `selfIps` are this node's own
  * addresses (left out). Peers only in the status text are kept too.
  */
-export function tailnetPeers(routes: RouteEntry[], statusText: string, selfIps: string[]): TailnetPeer[] {
+export function tailnetPeers(routes: RouteEntry[], statusText: string, selfIps: string[]): NetworkPeer[] {
   const self = new Set(selfIps.filter(Boolean));
   const byIp = new Map<string, StatusLine>();
   for (const line of statusText.split("\n")) {
@@ -68,7 +68,7 @@ export function tailnetPeers(routes: RouteEntry[], statusText: string, selfIps: 
     if (s && !self.has(s.ip)) byIp.set(s.ip, s);
   }
 
-  const peers = new Map<string, TailnetPeer>();
+  const peers = new Map<string, NetworkPeer>();
   for (const r of routes) {
     if (r.via === "self") continue;
     const [ip, bits] = r.prefix.split("/");
@@ -123,7 +123,7 @@ function nameScore(device: string, node: string): number {
  * gave no OS at all. The current address first, then online before
  * offline, then the closest names.
  */
-export function pickList(peers: TailnetPeer[], device: { name: string; model: string; host: string }): TailnetPeer[] {
+export function pickList(peers: NetworkPeer[], device: { name: string; model: string; host: string }): NetworkPeer[] {
   const family = modelFamily(device.model);
   const anyOs = peers.some((p) => p.os);
   const pool = anyOs
@@ -132,7 +132,25 @@ export function pickList(peers: TailnetPeer[], device: { name: string; model: st
         return f !== null && (family === null || f === family);
       })
     : peers;
-  const score = (p: TailnetPeer) =>
+  const score = (p: NetworkPeer) =>
     (p.ip === device.host ? 100 : 0) + (p.online ? 10 : 0) + nameScore(device.name, p.name);
   return [...pool].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The address to fill in when a device has none: the Tailscale exit node
+ * when it is an Apple device of the right kind (an iPhone used as its own
+ * exit node, the usual Mode A setup), else the likeliest online Apple node.
+ * Empty when nothing is known to be an Apple device: better no guess than
+ * a router's address.
+ */
+export function suggestHost(peers: NetworkPeer[], device: { name: string; model: string }, exitNodeIp = ""): string {
+  const family = modelFamily(device.model);
+  const fits = (p: NetworkPeer) => {
+    const f = osFamily(p.os);
+    return f !== null && (family === null || f === family);
+  };
+  const exit = exitNodeIp ? peers.find((p) => p.ip === exitNodeIp) : undefined;
+  if (exit && fits(exit)) return exit.ip;
+  return pickList(peers, { ...device, host: "" }).find((p) => p.online && fits(p))?.ip ?? "";
 }

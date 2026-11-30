@@ -90,6 +90,7 @@ function tailscaleStatus(): TailscaleStatus {
     ? tailscale.listExitNodes().map((n) => ({
         id: n.id,
         hostName: n.hostName,
+        dnsName: n.dnsName,
         tailscaleIP: n.tailscaleIP,
         online: n.online,
         active: n.active,

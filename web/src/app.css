@@ -121,6 +121,7 @@ textarea {
   background: var(--accent);
   color: var(--accent-text);
   font-weight: 600;
+  text-decoration: none;
   cursor: pointer;
 }
 

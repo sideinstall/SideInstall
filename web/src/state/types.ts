@@ -25,6 +25,8 @@ export interface ConnectionSettings {
     exitNode: string;
     /** Node state from tailscale-web (secret: it holds the node key). */
     nodeState?: Record<string, string>;
+    /** Disconnected in Settings: don't rejoin on load until Connect (the login is kept). */
+    disconnected?: boolean;
   };
 }
 

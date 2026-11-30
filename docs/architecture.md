@@ -161,6 +161,8 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
     3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
   - 兩個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；shell 版也在 Ubuntu 的 dash 下測過。
 - **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
+- **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的出口節點或 subnet router 能到它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。模式 A 常見的做法是把 iPhone 自己設成出口節點，這時 ① 經 iPhone 的 Tailscale App 出去。不想讓 iPhone 當出口節點的話，可以用同一個區網裡另一台當出口節點或 subnet router；它的 IP 跟 iPhone 不同沒關係。
+- **配對後用哪個位址連 iPhone**：小幫手看到的是 iPhone 的 Wi-Fi IP，但模式 A 之後通常走 iPhone 在 tailnet 上的 100.x。「在這裡配對」可以先選好（預設是出口節點，如果它是 iOS 節點），沒選就存 Wi-Fi IP。
 - **網頁做的事**：產生 host 身分（Ed25519 金鑰、identifier、alt_irk）和配對碼，跑 pair-setup（SRP、TLV8、OPACK、金鑰交換），存成 RPPairing 檔（idevice 的格式，另外存 `peer_*` 欄位）。
 - **使用者在「設定」裡時，網頁要繼續跑**：從使用者的點擊開一個子母畫面小窗（canvas 畫面轉成 `<video>`），上面顯示配對碼和進度。
   - 2026-11-30 在 iOS 27.2 實測（`tools/bg-test`）：開著小窗時，Safari 把網頁當成前景，使用者在「設定」待了 59 秒，計時器、Worker、WebSocket 都照常運作。什麼都不開的話，大約 1 秒就被暫停，WebSocket 也會斷。

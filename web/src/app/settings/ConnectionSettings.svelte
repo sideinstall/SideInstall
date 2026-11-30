@@ -6,7 +6,7 @@
   import { t, type I18nKey } from "../../lib/i18n";
   import { app, saveState } from "../../state/app-state.svelte";
   import type { ConnectionMode } from "../../state/types";
-  import { applyConnection } from "../actions";
+  import { applyConnection, connectTailscale, disconnectTailscale, nodeLabel, tailscaleLoggedIn } from "../actions";
 
   const modes: ConnectionMode[] = ["tailscale", "wisp", "dev"];
   const c = $derived(app.state?.connection);
@@ -44,17 +44,36 @@
     await applyConnection();
   }
 
+  const active = $derived(
+    !!status && (status.phase === "loading" || status.phase === "starting" || status.phase === "needs-login" || status.phase === "running"),
+  );
+
+  // Not logged in yet: start preparing as soon as Tailscale is chosen, so the
+  // login URL is ready when the button is tapped. Opening it later than the
+  // tap would be a blocked pop-up, and a tab opened early would leave this
+  // page frozen in the background on iPhone before the URL arrives.
+  $effect(() => {
+    if (c?.mode !== "tailscale" || c.tailscale.disconnected || tailscaleLoggedIn()) return;
+    if (!status || status.phase === "idle") void startTailscale();
+  });
+
   async function startTailscale() {
     starting = true;
     failure = null;
     try {
-      await changed();
-      status = await engine.call("tailscaleStart", {});
+      status = await connectTailscale();
     } catch (e) {
-      failure = errorText(e);
+      if (!(e instanceof Error && (e as { code?: string }).code === "restarted")) failure = errorText(e);
     } finally {
       starting = false;
     }
+  }
+
+  async function disconnect() {
+    failure = null;
+    loginUrl = null;
+    status = { phase: "idle", exitNodes: [], peers: [] };
+    await disconnectTailscale();
   }
 
   async function setExitNode(id: string) {
@@ -89,14 +108,16 @@
         <span>{t("conn.controlUrl")}</span>
         <input type="url" bind:value={c.tailscale.controlUrl} placeholder="https://controlplane.tailscale.com" onchange={changed} />
       </label>
-      <button class="button" type="button" disabled={starting} onclick={startTailscale}>
-        {status && status.phase !== "idle" ? t("conn.tailscaleRefresh") : t("conn.tailscaleStart")}
-      </button>
+      {#if status?.phase === "needs-login" && (loginUrl || status.loginUrl)}
+        <a class="button" href={loginUrl ?? status.loginUrl} target="_blank" rel="noopener">{t("conn.tailscaleLogin")}</a>
+        <small class="muted">{t("conn.tailscaleLoginHint")}</small>
+      {:else if active && status?.phase !== "running"}
+        <button class="button" type="button" disabled>{t("conn.tailscalePreparing")}</button>
+      {:else if !active}
+        <button class="button" type="button" disabled={starting} onclick={startTailscale}>{t("conn.tailscaleStart")}</button>
+      {/if}
       {#if status && status.phase !== "idle"}
         <p class="muted">{t("conn.tailscalePhase", { phase: status.phase })}{status.derpRegion ? ` · DERP ${status.derpRegion}` : ""}</p>
-      {/if}
-      {#if (loginUrl || status?.loginUrl) && status?.phase === "needs-login"}
-        <p><a class="button secondary" href={loginUrl ?? status?.loginUrl} target="_blank" rel="noopener">{t("conn.tailscaleLogin")}</a></p>
       {/if}
       {#if status?.ipv4}
         <p class="ok">{t("conn.tailscaleUp", { ip: status.ipv4 })}</p>
@@ -108,11 +129,19 @@
           <select value={c.tailscale.exitNode} onchange={(e) => setExitNode((e.currentTarget as HTMLSelectElement).value)}>
             <option value="">{t("conn.exitNodeNone")}</option>
             {#each status.exitNodes as n (n.id)}
-              <option value={n.id}>{n.hostName} ({n.tailscaleIP}){n.online ? "" : ` (${t("conn.offline")})`}</option>
+              <option value={n.id}>{nodeLabel(n)} ({n.tailscaleIP}){n.online ? "" : ` (${t("conn.offline")})`}</option>
             {/each}
           </select>
           <small class="muted">{t("conn.exitNodeHint")}</small>
         </label>
+      {/if}
+      {#if active}
+        <div class="actions">
+          <button class="button secondary" type="button" onclick={disconnect}>{t("conn.tailscaleStop")}</button>
+          {#if status?.phase === "running"}
+            <button class="button secondary" type="button" onclick={refreshStatus}>{t("conn.tailscaleRefresh")}</button>
+          {/if}
+        </div>
       {/if}
     {:else if c.mode === "wisp"}
       <label>
@@ -165,6 +194,12 @@
 
   small {
     font-size: 0.82rem;
+  }
+
+  .actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .segmented {

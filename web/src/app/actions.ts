@@ -11,12 +11,11 @@ import type {
   IpaInfo,
   PairResult,
   ProgressEvent,
-  TailnetPeer,
+  NetworkPeer,
 } from "../engine-client/protocol";
 import { t } from "../lib/i18n";
 import { app, saveState } from "../state/app-state.svelte";
 import type { AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
-import { pickList } from "../worker/tailnet-peers";
 
 export function state(): StateV1 {
   if (!app.state) throw new Error("state not loaded");
@@ -43,11 +42,32 @@ export async function applyConnection() {
   await engine.call("configureConnection", { connection: plain(s.connection) });
   // Mode A with a saved login: rejoin the tailnet now, so device and Apple
   // calls work without a trip to Settings after every reload.
-  if (s.connection.mode === "tailscale" && tailscaleLoggedIn()) {
+  if (s.connection.mode === "tailscale" && tailscaleLoggedIn() && !s.connection.tailscale.disconnected) {
     engine.call("tailscaleStart", {}).catch(() => {
       // Settings › Connection shows the state and the error.
     });
   }
+}
+
+/** Leaves the tailnet (the login is kept) and stays off until connectTailscale. */
+export async function disconnectTailscale() {
+  const s = state();
+  s.connection.tailscale.disconnected = true;
+  await saveState();
+  // tailscale-web has no shutdown call: a fresh Worker is the way to stop it.
+  engine.restart();
+  await applyConnection();
+}
+
+/** Joins the tailnet (a login URL comes as an event when one is needed). */
+export async function connectTailscale() {
+  const s = state();
+  if (s.connection.tailscale.disconnected) {
+    s.connection.tailscale.disconnected = false;
+    await saveState();
+  }
+  await applyConnection();
+  return engine.call("tailscaleStart", {});
 }
 
 /** tailscale-web saved a node (a login) before. */
@@ -77,8 +97,12 @@ export function target(d: DeviceRecord): DeviceTarget {
   return { deviceId: d.id, host: d.host, port: d.pairingPort || 49152, pairingFile: d.pairingFile };
 }
 
-/** Saves a device made on the Devices page (pairing) and makes it current. */
-export async function addPairedDevice(r: PairResult): Promise<DeviceRecord> {
+/**
+ * Saves a device made on the Devices page (pairing) and makes it current.
+ * `host` is the address to use from now on (e.g. its tailnet 100.x); by
+ * default the Wi-Fi address the helper saw during pairing.
+ */
+export async function addPairedDevice(r: PairResult, host = ""): Promise<DeviceRecord> {
   const s = state();
   const id = r.device.udid || r.identifier;
   const record: DeviceRecord = {
@@ -86,7 +110,7 @@ export async function addPairedDevice(r: PairResult): Promise<DeviceRecord> {
     name: r.device.name || "iPhone",
     model: r.device.model,
     udid: r.device.udid,
-    host: r.deviceIp,
+    host: host || r.deviceIp,
     pairingPort: 49152,
     pairingFile: r.pairingFile,
     hostAltIrk: r.hostAltIrk,
@@ -102,7 +126,11 @@ export async function addPairedDevice(r: PairResult): Promise<DeviceRecord> {
 /** Imports a pairing file from another tool; the address comes later. */
 export async function importPairingFile(bytes: Uint8Array, name: string, host: string): Promise<DeviceRecord> {
   const summary = await engine.call("inspectPairingFile", { bytes: bytes.slice() });
-  if (!summary.usable) throw new Error(`pairing file: ${summary.kind}${summary.error ? ` (${summary.error})` : ""}`);
+  if (!summary.usable) {
+    if (summary.kind === "lockdown_only") throw new Error(t("import.kind.lockdown_only"));
+    if (summary.kind === "pymobiledevice3") throw new Error(t("import.kind.pymobiledevice3"));
+    throw new Error(t("import.kind.other", { kind: summary.error ? `${summary.kind}: ${summary.error}` : summary.kind }));
+  }
   const s = state();
   const id = summary.udid || summary.identifier || uuid();
   const record: DeviceRecord = {
@@ -154,16 +182,66 @@ export async function connectDevice(d: DeviceRecord): Promise<DeviceInfo> {
 
 // ---------------------------------------------------------------- tailnet
 
-/** Joins the tailnet if needed (with a saved login only) and lists its nodes. */
-export async function tailnetPeers(): Promise<TailnetPeer[]> {
-  if (!tailscaleLoggedIn()) throw new Error(t("tailnet.notConnected"));
-  const status = await engine.call("tailscaleStart", {});
-  return status.peers;
+/** Hosts to offer as a device's address, and where they came from. */
+export interface PeerList {
+  /** "tailnet": tailscale-web's nodes. "relay": the Wisp relay's GET /api/peers. */
+  source: "tailnet" | "relay";
+  peers: NetworkPeer[];
+  /** Tailscale: the exit node in use (its 100.x and machine name). */
+  exitNodeIp?: string;
+  exitNodeName?: string;
+  /** Still joining the tailnet: the list comes later (watch onTailscale). */
+  waiting?: boolean;
+  /** Why the list is empty, for people. */
+  note?: string;
 }
 
-/** Tailnet nodes to offer for this device's address (see pickList). */
-export function tailnetChoices(d: DeviceRecord, peers: TailnetPeer[]): TailnetPeer[] {
-  return pickList(peers, d);
+/** The tailnet machine name ("iphone171"), not the node's own hostname (iOS says "localhost"). */
+export function nodeLabel(n: { hostName: string; dnsName: string }): string {
+  return n.dnsName.replace(/\.$/, "").split(".")[0] || n.hostName;
+}
+
+/**
+ * Lists the hosts the current connection knows about. Only reads: it never
+ * starts Tailscale or logs in (Settings and applyConnection do that), and
+ * it never dials the hosts.
+ */
+export async function networkPeers(): Promise<PeerList | null> {
+  const c = state().connection;
+  if (c.mode === "tailscale") {
+    const st = await engine.call("tailscaleStatus", {}).catch(() => null);
+    if (st?.phase === "running") {
+      const exit = st.exitNodes.find((n) => n.id === st.exitNodeId);
+      return {
+        source: "tailnet",
+        peers: st.peers,
+        exitNodeIp: exit?.tailscaleIP,
+        exitNodeName: exit ? nodeLabel(exit) : undefined,
+      };
+    }
+    if (st?.phase === "loading" || st?.phase === "starting") return { source: "tailnet", peers: [], waiting: true };
+    return { source: "tailnet", peers: [], note: t("tailnet.notConnected") };
+  }
+  const url = c.mode === "wisp" ? c.wispUrl : c.devUrl;
+  return url ? relayPeers(url) : null;
+}
+
+/** GET /api/peers next to the relay's /wisp/ (WISPProxy). Older relays have none: no list, no error. */
+async function relayPeers(wispUrl: string): Promise<PeerList> {
+  try {
+    const api = new URL("../api/peers", wispUrl.replace(/^ws/i, "http"));
+    const res = await fetch(api, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as { source?: string; peers?: NetworkPeer[]; error?: string };
+    const peers = (body.peers ?? []).filter((p) => typeof p?.ip === "string");
+    return {
+      source: "relay",
+      peers: peers.map((p) => ({ ip: p.ip, name: p.name || p.ip, os: p.os ?? "", online: p.online ?? true })),
+      note: body.error ? t("host.relayError", { error: body.error }) : peers.length ? undefined : t("host.relayEmpty"),
+    };
+  } catch {
+    return { source: "relay", peers: [], note: t("host.relayNoList") };
+  }
 }
 
 async function rememberInfo(d: DeviceRecord, info: DeviceInfo) {
