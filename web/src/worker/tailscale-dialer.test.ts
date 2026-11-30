@@ -1,90 +1,108 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
-// A stand-in for the tailscale-web package: no WASM, scripted connections.
+// A stand-in for our tailscale-web build (./tsweb): no WASM, scripted connections.
 interface FakeConn {
+  addr: string;
   writes: Uint8Array[];
   closed: boolean;
   emit(data: Uint8Array): void;
+  end(error: string | null): void;
 }
 
 const fake = vi.hoisted(() => {
   const state = {
     conns: [] as FakeConn[],
     dialBehavior: "ok" as "ok" | "refused" | "hang",
-    derp: null as null | { send(data: Uint8Array): void; bufferedAmount: number },
     storageSeen: null as null | { get(k: string): string | null; set(k: string, v: string): void },
   };
   return state;
 });
 
-vi.mock("tailscale-web", () => ({
-  network: {
-    async init(opts: {
-      storage: { get(k: string): string | null; set(k: string, v: string): void };
-      onAuthRequired(url: string): void;
-      onAuthComplete(): void;
-    }) {
-      // Go calls the adapter's functions unbound.
-      const { get, set } = opts.storage;
-      set("_machinekey", '"a2V5"');
-      fake.storageSeen = { get, set };
-      opts.onAuthRequired("https://login.example/a/123");
-      // tailscale-web opens its DERP WebSocket while starting.
-      fake.derp = new (globalThis as unknown as { WebSocket: new (u: string, p: string[]) => never }).WebSocket(
-        "wss://derp1.example/derp",
-        ["derp"],
-      );
-      opts.onAuthComplete();
-    },
-    localIPv4: () => "100.64.0.9",
-    localIPv6: () => "fd7a:115c:a1e0::9",
-    getPrefs: () => ({ acceptRoutes: false, exitNodeId: "" }),
-    status: () => "100.64.0.9 probe",
-    listExitNodes: () => [],
-    async setExitNode() {},
-    async setAcceptRoutes() {},
-    async dialTCP(addr: string) {
-      if (fake.dialBehavior === "refused") throw new Error(`dial tcp ${addr}: connect: connection refused`);
-      if (fake.dialBehavior === "hang") return new Promise(() => {});
-      let onData: ((d: Uint8Array) => void) | null = null;
-      const conn: FakeConn = {
-        writes: [],
-        closed: false,
-        emit: (d) => onData?.(d),
-      };
-      fake.conns.push(conn);
-      return {
-        onData: (fn: (d: Uint8Array) => void) => (onData = fn),
-        write: (d: Uint8Array) => conn.writes.push(d.slice()),
-        close: () => (conn.closed = true),
-      };
-    },
-  },
-}));
-
-/** Minimal WebSocket: everything sent leaves at once unless bufferedAmount is set. */
-class FakeWebSocket extends EventTarget {
-  bufferedAmount = 0;
-  constructor(
-    public url: string,
-    public protocols?: string | string[],
-  ) {
-    super();
+vi.mock("./tsweb", () => {
+  function connection(addr: string) {
+    let onData: ((d: Uint8Array) => void) | null = null;
+    let onClose: ((e: string | null) => void) | null = null;
+    const conn: FakeConn = {
+      addr,
+      writes: [],
+      closed: false,
+      emit: (d) => onData?.(d),
+      end: (e) => onClose?.(e),
+    };
+    fake.conns.push(conn);
+    return {
+      onData: (fn: (d: Uint8Array) => void) => (onData = fn),
+      onClose: (fn: (e: string | null) => void) => (onClose = fn),
+      write: async (d: Uint8Array) => {
+        if (conn.closed) throw new Error("connection closed");
+        conn.writes.push(d.slice());
+      },
+      close: () => (conn.closed = true),
+    };
   }
-  send(_data: unknown): void {}
-  close(): void {
-    this.dispatchEvent(new Event("close"));
+  async function dial(addr: string) {
+    if (fake.dialBehavior === "refused") throw new Error(`dial tcp ${addr}: connect: connection refused`);
+    if (fake.dialBehavior === "hang") return new Promise(() => {});
+    return connection(addr);
   }
-}
-
-const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+  return {
+    network: {
+      async init(opts: {
+        storage: { get(k: string): string | null; set(k: string, v: string): void };
+        onAuthRequired(url: string): void;
+        onAuthComplete(): void;
+      }) {
+        // Go calls the adapter's functions unbound.
+        const { get, set } = opts.storage;
+        set("_machinekey", '"a2V5"');
+        fake.storageSeen = { get, set };
+        opts.onAuthRequired("https://login.example/a/123");
+        opts.onAuthComplete();
+      },
+      localIPv4: () => "100.64.0.9",
+      localIPv6: () => "fd7a:115c:a1e0::9",
+      getPrefs: () => ({ acceptRoutes: false, exitNodeId: "" }),
+      getRoutes: () => [{ prefix: "192.168.1.0/24", via: "vm.tail.ts.net.", isPrimary: true, isExitRoute: false }],
+      peers: () => [
+        {
+          id: "n1",
+          hostName: "localhost",
+          dnsName: "iphone171.tail.ts.net.",
+          os: "iOS",
+          ips: ["100.64.0.2", "fd7a:115c:a1e0::2"],
+          primaryRoutes: [],
+          online: true,
+          active: true,
+          exitNode: true,
+          exitNodeOption: true,
+          curAddr: "",
+          relay: "tok",
+        },
+      ],
+      listExitNodes: () => [],
+      async setExitNode() {},
+      async setAcceptRoutes() {},
+      dialTCP: dial,
+      dialUDP: dial,
+      async icmpEcho(ip: string, ttl: number) {
+        return ttl === 1
+          ? { kind: "timeout", from: "", rttMs: 0, icmpType: 0, icmpCode: 0 }
+          : { kind: "reply", from: ip, rttMs: 12.5, icmpType: 0, icmpCode: 0 };
+      },
+      async udpProbe(ip: string, _port: number, ttl: number) {
+        return ttl < 3
+          ? { kind: "time_exceeded", from: `10.0.0.${ttl}`, rttMs: ttl * 5, icmpType: 11, icmpCode: 0 }
+          : { kind: "port_unreachable", from: ip, rttMs: 20, icmpType: 3, icmpCode: 3 };
+      },
+    },
+  };
+});
 
 let ts: typeof import("./tailscale-dialer");
 const states: string[] = [];
 const loginUrls: string[] = [];
 
 beforeAll(async () => {
-  vi.stubGlobal("WebSocket", FakeWebSocket);
   ts = await import("./tailscale-dialer");
   const storage = await ts.openNodeStateStorage({ dbName: null, initial: { other: "x" } });
   await ts.initTailscale({
@@ -101,13 +119,14 @@ describe("tailscale-dialer", () => {
     expect(loginUrls).toEqual(["https://login.example/a/123"]);
     expect(states).toEqual(["loading", "starting", "needs-login", "starting", "running"]);
     expect(fake.storageSeen?.get("other")).toBe("x");
-    expect(ts.status()).toMatchObject({ phase: "running", ipv4: "100.64.0.9", exitNodeId: "", text: "100.64.0.9 probe" });
+    expect(ts.status()).toMatchObject({ phase: "running", ipv4: "100.64.0.9", exitNodeId: "" });
   });
 
-  it("dials, reads in order and ends reads on close", async () => {
+  it("dials (IPv6 in brackets), reads in order and ends reads on close", async () => {
     fake.dialBehavior = "ok";
     const sock = await ts.tailscaleDialer().dial("fd7a::1", 49152);
     const conn = fake.conns.at(-1)!;
+    expect(conn.addr).toBe("[fd7a::1]:49152");
     conn.emit(new Uint8Array([1, 2]));
     expect(await sock.read()).toEqual(new Uint8Array([1, 2]));
     const pending = sock.read();
@@ -120,6 +139,29 @@ describe("tailscale-dialer", () => {
     await expect(sock.write(new Uint8Array([9]))).rejects.toMatchObject({ code: "transport" });
   });
 
+  it("writes in order and waits for each write", async () => {
+    const sock = await ts.tailscaleDialer().dial("100.64.0.2", 49152);
+    const conn = fake.conns.at(-1)!;
+    await sock.write(new Uint8Array([1]));
+    await sock.write(new Uint8Array([2, 3]));
+    expect(conn.writes).toEqual([new Uint8Array([1]), new Uint8Array([2, 3])]);
+  });
+
+  it("ends reads when the peer closes, and reports a reset as an error", async () => {
+    const clean = await ts.tailscaleDialer().dial("100.64.0.2", 49152);
+    const a = fake.conns.at(-1)!;
+    a.emit(new Uint8Array([7]));
+    a.end(null);
+    expect(await clean.read()).toEqual(new Uint8Array([7]));
+    expect(await clean.read()).toBeUndefined();
+
+    const reset = await ts.tailscaleDialer().dial("100.64.0.2", 49153);
+    const b = fake.conns.at(-1)!;
+    const waiting = reset.read();
+    b.end("read tcp 100.64.0.9:1->100.64.0.2:49153: connection reset by peer");
+    await expect(waiting).rejects.toMatchObject({ code: "reset" });
+  });
+
   it("maps dial errors and times out", async () => {
     fake.dialBehavior = "refused";
     await expect(ts.tailscaleDialer().dial("100.64.0.2", 49152)).rejects.toMatchObject({ code: "refused" });
@@ -127,38 +169,16 @@ describe("tailscale-dialer", () => {
     await expect(ts.tailscaleDialer({ timeoutMs: 20 }).dial("100.64.0.2", 49152)).rejects.toMatchObject({
       code: "timeout",
     });
+    fake.dialBehavior = "ok";
   });
 
-  it("paces writes against what left on the DERP socket, keeping order", async () => {
-    fake.dialBehavior = "ok";
-    const sock = await ts.tailscaleDialer().dial("100.64.0.2", 49152);
-    const conn = fake.conns.at(-1)!;
-    const data = new Uint8Array(600 * 1024).map((_, i) => (i * 31) & 0xff);
-    const done = sock.write(data);
-    await tick();
-    // 256 KiB window, 16 KiB slices.
-    expect(conn.writes.length).toBe(16);
-    // 200 KiB leave the browser: ~180 KiB of payload drained.
-    fake.derp!.send(new Uint8Array(200 * 1024));
-    await tick();
-    expect(conn.writes.length).toBe(27);
-    // Buffered bytes have not left yet: no progress.
-    fake.derp!.bufferedAmount = 4 * 1024 * 1024;
-    fake.derp!.send(new Uint8Array(4 * 1024 * 1024));
-    await tick();
-    expect(conn.writes.length).toBe(27);
-    fake.derp!.bufferedAmount = 0;
-    await done;
-    expect(conn.writes.length).toBe(38);
-    const joined = new Uint8Array(conn.writes.reduce((n, w) => n + w.length, 0));
-    let off = 0;
-    for (const w of conn.writes) {
-      joined.set(w, off);
-      off += w.length;
-    }
-    // Not toEqual: deep-comparing 600 KiB element by element takes seconds
-    // and made this test time out under load.
-    expect(joined.length).toBe(data.length);
-    expect(joined.findIndex((b, i) => b !== data[i])).toBe(-1);
+  it("opens UDP sockets, lists peers and routes, and probes", async () => {
+    const udp = await ts.dialUdp("2001:db8::5", 5353);
+    expect(fake.conns.at(-1)!.addr).toBe("[2001:db8::5]:5353");
+    udp.close();
+    expect(ts.listPeers()).toEqual([{ ip: "100.64.0.2", name: "iphone171", os: "iOS", online: true }]);
+    expect(ts.listSubnetRoutes()).toEqual([{ prefix: "192.168.1.0/24", via: "vm" }]);
+    expect(await ts.icmpEcho("2001:db8::5", 0, 1000, 1)).toMatchObject({ kind: "reply", from: "2001:db8::5" });
+    expect(await ts.udpProbe("192.0.2.9", 33434, 1, 1000)).toMatchObject({ kind: "time_exceeded", from: "10.0.0.1" });
   });
 });

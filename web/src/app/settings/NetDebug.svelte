@@ -4,9 +4,9 @@
   // what the page itself can reach.
   import { onDestroy } from "svelte";
   import { engine, errorText } from "../../engine-client";
-  import type { NetEvent, TailscalePingResult, TailscaleStatus } from "../../engine-client/protocol";
+  import type { NetEvent, ProbeResult, TailscalePingResult, TailscaleStatus } from "../../engine-client/protocol";
   import { t, type I18nKey } from "../../lib/i18n";
-  import { encodeMessage, parseHeaderLines, parseTarget, showBytes, type LineEnding } from "../../lib/netdebug";
+  import { encodeMessage, isIpLiteral, parseHeaderLines, parseTarget, showBytes, type LineEnding } from "../../lib/netdebug";
   import { app } from "../../state/app-state.svelte";
   import { routeFor } from "../../worker/tailnet-peers";
   import { nodeLabel } from "../actions";
@@ -53,14 +53,22 @@
   // ------------------------------------------------------------ ping
 
   let pingTarget = $state("");
-  let pingKind = $state<"tailscale" | "tcp">("tcp");
+  let pingKind = $state<"tcp" | "icmp" | "tailscale">("tcp");
   let pingCount = $state(4);
   let pingOut = $state("");
   let pinging = $state(false);
   let stopPing = false;
   $effect(() => {
-    if (!tailnet && pingKind === "tailscale") pingKind = "tcp";
+    if (!tailnet && pingKind !== "tcp") pingKind = "tcp";
   });
+
+  /** An IP for ICMP and traceroute: the literal, or a tailnet machine name looked up in the peer list. */
+  async function resolveIp(host: string): Promise<string | null> {
+    if (isIpLiteral(host)) return host;
+    const st = await engine.call("tailscaleStatus", {}).catch(() => null);
+    const name = host.toLowerCase();
+    return st?.peers.find((p) => p.name.toLowerCase() === name)?.ip ?? null;
+  }
 
   function describePing(r: TailscalePingResult, target: string): string {
     if (!r.alive) return t("net.ping.noReply", { target, err: r.err || "?" });
@@ -73,6 +81,14 @@
     if (!target || (pingKind === "tcp" && !target.port)) {
       pingOut = `${t(pingKind === "tcp" ? "net.ping.needPort" : "net.badTarget")}\n`;
       return;
+    }
+    let icmpIp = "";
+    if (pingKind === "icmp") {
+      icmpIp = (await resolveIp(target.host)) ?? "";
+      if (!icmpIp) {
+        pingOut = `${t("net.ping.needIp")}\n`;
+        return;
+      }
     }
     pinging = true;
     stopPing = false;
@@ -87,6 +103,10 @@
           const r = await engine.call("tailscalePing", { addr: target.host });
           if (r.alive) times.push(r.rttMs);
           pingOut += `${describePing(r, target.host)}\n`;
+        } else if (pingKind === "icmp") {
+          const r = await engine.call("icmpEcho", { host: icmpIp, ttl: 0, timeoutMs: 3000, seq: i + 1 });
+          if (r.kind === "reply") times.push(r.rttMs);
+          pingOut += `${r.kind === "reply" ? t("net.ping.icmpReply", { from: r.from, ms: r.rttMs.toFixed(1), seq: i + 1 }) : t("net.ping.icmpTimeout", { target: icmpIp, seq: i + 1 })}\n`;
         } else {
           const r = await engine.call("tcpPing", { host: target.host, port: target.port, timeoutMs: 5000 });
           times.push(r.ms);
@@ -114,6 +134,44 @@
   let pathTarget = $state("");
   let pathOut = $state("");
   let tracing = $state(false);
+  let stopTrace = false;
+  const MAX_HOPS = 20;
+  /** Consecutive silent hops after which the trace gives up. */
+  const GIVE_UP = 4;
+
+  function describeHop(ttl: number, r: ProbeResult): string {
+    const n = String(ttl).padStart(2);
+    if (r.kind === "timeout") return `${n}  *`;
+    const tail =
+      r.kind === "port_unreachable" || r.kind === "reply"
+        ? t("net.path.reached")
+        : r.kind === "unreachable" || r.kind === "error"
+          ? t("net.path.unreachableHop", { type: r.icmpType, code: r.icmpCode })
+          : "";
+    return `${n}  ${r.from || "?"}  ${r.rttMs.toFixed(1)} ms${tail}`;
+  }
+
+  /** UDP traceroute through the tailnet: raise the hop limit until the destination answers. */
+  async function traceroute(ip: string) {
+    pathOut += `\n${t("net.path.traceTitle", { target: ip })}\n`;
+    let silent = 0;
+    for (let ttl = 1; ttl <= MAX_HOPS && !stopTrace; ttl++) {
+      let r: ProbeResult;
+      try {
+        r = await engine.call("udpProbe", { host: ip, port: 33433 + ttl, ttl, timeoutMs: 3000 });
+      } catch (e) {
+        pathOut += `${t("net.failed")}: ${errorText(e)}\n`;
+        return;
+      }
+      pathOut += `${describeHop(ttl, r)}\n`;
+      if (r.kind === "port_unreachable" || r.kind === "reply" || r.kind === "unreachable") return;
+      silent = r.kind === "timeout" ? silent + 1 : 0;
+      if (silent >= GIVE_UP) {
+        pathOut += `${t("net.path.giveUp", { n: GIVE_UP })}\n`;
+        return;
+      }
+    }
+  }
 
   async function hopTo(ip: string): Promise<string> {
     try {
@@ -134,6 +192,7 @@
       return;
     }
     tracing = true;
+    stopTrace = false;
     const lines: string[] = [];
     const hop = (text: string) => {
       lines.push(`${lines.length + 1}  ${text}`);
@@ -173,7 +232,12 @@
           hop(t("net.path.noRoute", { target: target.host }));
         }
       }
-      if (target.port) {
+      if (tailnet) {
+        const ip = await resolveIp(target.host);
+        if (ip) await traceroute(ip);
+        else pathOut += `\n${t("net.path.traceNeedIp")}\n`;
+      }
+      if (target.port && !stopTrace) {
         try {
           const r = await engine.call("tcpPing", { host: target.host, port: target.port, timeoutMs: 8000 });
           pathOut += `\n${t("net.path.tcpOk", { target: `${target.host}:${target.port}`, ms: r.ms.toFixed(1) })}\n`;
@@ -213,9 +277,12 @@
   let ncMode = $state<"text" | "hex">("text");
   let ncEnding = $state<LineEnding>("\n");
   let ncBusy = $state(false);
-  const udpReason = $derived(tailnet ? t("net.nc.udpTailscale") : t("net.nc.udpRelay"));
   $effect(() => {
-    if (!tailnet && ncDir === "listen") ncDir = "connect";
+    if (!tailnet && (ncDir === "listen" || ncProto === "udp")) {
+      ncDir = "connect";
+      ncProto = "tcp";
+    }
+    if (ncProto === "udp" && ncDir === "listen") ncDir = "connect";
   });
 
   function log(dir: "in" | "out" | "info", text: string, conn?: number) {
@@ -250,10 +317,11 @@
         const target = parseTarget(ncTarget);
         if (!target?.port) throw new Error(t("net.ping.needPort"));
         ncSession = session;
-        const r = await engine.call("netConnect", { session, host: target.host, port: target.port });
+        const r = await engine.call("netConnect", { session, host: target.host, port: target.port, proto: ncProto });
         ncConns = [r.conn];
         ncConn = r.conn;
-        log("info", t("net.nc.connected", { target: `${target.host}:${target.port}`, ms: r.ms.toFixed(1) }), r.conn);
+        const where = target.host.includes(":") ? `[${target.host}]:${target.port}` : `${target.host}:${target.port}`;
+        log("info", t(ncProto === "udp" ? "net.nc.udpReady" : "net.nc.connected", { target: where, ms: r.ms.toFixed(1) }), r.conn);
       } else {
         const port = Number(ncTarget.trim() || "0");
         if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(t("net.nc.badPort"));
@@ -345,12 +413,13 @@
     <div class="row">
       <select bind:value={pingKind} aria-label={t("net.ping.kind")}>
         <option value="tcp">{t("net.ping.kindTcp")}</option>
+        <option value="icmp" disabled={!tailnet}>{t("net.ping.kindIcmp")}</option>
         <option value="tailscale" disabled={!tailnet}>{t("net.ping.kindTailscale")}</option>
       </select>
       <input
         type="text"
         bind:value={pingTarget}
-        placeholder={pingKind === "tcp" ? "192.168.66.102:50891" : "iphone171 / 100.x.y.z"}
+        placeholder={pingKind === "tcp" ? "192.168.1.23:50891" : pingKind === "icmp" ? "2001:db8::1 / 1.1.1.1" : "iphone171 / 100.x.y.z"}
         autocapitalize="off"
         spellcheck="false"
       />
@@ -362,33 +431,35 @@
       <button class="button" type="button" disabled={!pingTarget.trim()} onclick={runPing}>{t("net.ping.run")}</button>
     {/if}
     <textarea class="mono out" readonly value={pingOut} aria-label={t("net.output")}></textarea>
-    <small class="muted">{t(pingKind === "tcp" ? "net.ping.hintTcp" : "net.ping.hintTailscale")}</small>
+    <small class="muted">{t(pingKind === "tcp" ? "net.ping.hintTcp" : pingKind === "icmp" ? "net.ping.hintIcmp" : "net.ping.hintTailscale")}</small>
   {:else if tool === "path"}
-    <input type="text" bind:value={pathTarget} placeholder="192.168.66.102:50891" autocapitalize="off" spellcheck="false" />
-    <button class="button" type="button" disabled={tracing || !pathTarget.trim()} onclick={runPath}>
-      {tracing ? t("net.running") : t("net.path.run")}
-    </button>
+    <input type="text" bind:value={pathTarget} placeholder="192.168.1.23:50891" autocapitalize="off" spellcheck="false" />
+    {#if tracing}
+      <button class="button secondary" type="button" onclick={() => (stopTrace = true)}>{t("net.stop")}</button>
+    {:else}
+      <button class="button" type="button" disabled={!pathTarget.trim()} onclick={runPath}>{t("net.path.run")}</button>
+    {/if}
     <textarea class="mono out" readonly value={pathOut} aria-label={t("net.output")}></textarea>
   {:else}
     <div class="row">
       <select bind:value={ncProto} disabled={!!ncSession} aria-label={t("net.nc.proto")}>
         <option value="tcp">TCP</option>
-        <option value="udp" disabled>UDP</option>
+        <option value="udp" disabled={!tailnet}>UDP</option>
       </select>
       <select bind:value={ncDir} disabled={!!ncSession} aria-label={t("net.nc.direction")}>
         <option value="connect">{t("net.nc.connect")}</option>
-        <option value="listen" disabled={!tailnet}>{t("net.nc.listen")}</option>
+        <option value="listen" disabled={!tailnet || ncProto === "udp"}>{t("net.nc.listen")}</option>
       </select>
       <input
         type="text"
         bind:value={ncTarget}
         disabled={!!ncSession}
-        placeholder={ncDir === "connect" ? "192.168.66.102:50891" : t("net.nc.portPlaceholder")}
+        placeholder={ncDir === "connect" ? "192.168.1.23:50891" : t("net.nc.portPlaceholder")}
         autocapitalize="off"
         spellcheck="false"
       />
     </div>
-    <small class="muted">{udpReason}{tailnet ? "" : ` ${t("net.nc.listenTailscaleOnly")}`}</small>
+    <small class="muted">{tailnet ? t(ncProto === "udp" ? "net.nc.udpNote" : "net.nc.tcpNote") : `${t("net.nc.udpRelay")} ${t("net.nc.listenTailscaleOnly")}`}</small>
     {#if ncSession}
       <button class="button secondary" type="button" onclick={stopNc}>{t("net.stop")}</button>
     {:else}

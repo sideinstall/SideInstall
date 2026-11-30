@@ -1,16 +1,9 @@
-// The tailnet's other nodes, for finding the iPhone's 100.x address.
-//
-// tailscale-web 0.1.18 has no structured peer list. Two calls together give
-// one:
-// - getRoutes(): every peer's AllowedIPs with the peer's node name, which
-//   includes its own 100.x/32. Structured, so it is the base list.
-// - status(): `tailscale status`-style text, one line per node: IP, name,
-//   owner, OS, then the connection detail (active/idle/offline, …). It is the
-//   only place with the OS and whether the node is online. Text, so it is
-//   read loosely: the IP is the first column and the OS is whichever column
-//   names a known OS.
+// The tailnet's other nodes, for picking a device's address, and the
+// tailnet's subnet routes. Our tailscale-web build reports peers as data
+// (peers(), with OS and online state); routes come from getRoutes().
 
 import type { NetworkPeer, SubnetRoute } from "../engine-client/protocol";
+import type { PeerInfo } from "./tsweb";
 
 export interface RouteEntry {
   prefix: string;
@@ -25,61 +18,20 @@ function isTailnetIPv4(ip: string): boolean {
   return b >= 64 && b <= 127 && c <= 255 && d <= 255;
 }
 
-const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
-const IPV6 = /^[0-9a-f:]+:[0-9a-f:]*$/i;
-
-const KNOWN_OS = /^(ios|ipados|tvos|macos|darwin|linux|windows|android|freebsd|openbsd|illumos|plan9|js|wasm)$/i;
-
 /** Node name without the tailnet's domain: "my-iphone.tail1234.ts.net." → "my-iphone". */
 function shortName(name: string): string {
-  const unquoted = name.replace(/^"(.*)"$/, "$1");
-  return unquoted.replace(/\.$/, "").split(".")[0] || unquoted;
+  return name.replace(/\.$/, "").split(".")[0] || name;
 }
 
-interface StatusLine {
-  ip: string;
-  name: string;
-  os: string;
-  online: boolean;
-}
-
-/** One line of the status text, or null for headers, health warnings and blanks. */
-export function parseStatusLine(line: string): StatusLine | null {
-  const m = /^\s*(\S+)\s+("(?:[^"\\]|\\.)*"|\S+)\s*(.*)$/.exec(line);
-  if (!m) return null;
-  const [, ip, name, rest] = m;
-  if (!IPV4.test(ip) && !IPV6.test(ip)) return null;
-  const tokens = rest.split(/\s+/).filter(Boolean);
-  // The OS is the second column after the name (after the owner); allow it
-  // anywhere in the first few in case the layout differs.
-  const os = tokens.slice(0, 3).find((t) => KNOWN_OS.test(t)) ?? "";
-  return { ip, name: shortName(name), os, online: !/\boffline\b/.test(rest) };
-}
-
-/**
- * The peers, each with its first tailnet IPv4. `selfIps` are this node's own
- * addresses (left out). Peers only in the status text are kept too.
- */
-export function tailnetPeers(routes: RouteEntry[], statusText: string, selfIps: string[]): NetworkPeer[] {
-  const self = new Set(selfIps.filter(Boolean));
-  const byIp = new Map<string, StatusLine>();
-  for (const line of statusText.split("\n")) {
-    const s = parseStatusLine(line);
-    if (s && !self.has(s.ip)) byIp.set(s.ip, s);
+/** The peers with an IPv4 tailnet address, named by their machine name, sorted by name. */
+export function peersFromInfo(infos: PeerInfo[]): NetworkPeer[] {
+  const out: NetworkPeer[] = [];
+  for (const p of infos) {
+    const ip = p.ips.find(isTailnetIPv4) ?? p.ips.find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a));
+    if (!ip) continue;
+    out.push({ ip, name: shortName(p.dnsName) || p.hostName || ip, os: p.os ?? "", online: !!p.online });
   }
-
-  const peers = new Map<string, NetworkPeer>();
-  for (const r of routes) {
-    if (r.via === "self") continue;
-    const [ip, bits] = r.prefix.split("/");
-    if (bits !== "32" || !isTailnetIPv4(ip) || self.has(ip) || peers.has(ip)) continue;
-    const s = byIp.get(ip);
-    peers.set(ip, { ip, name: s?.name || shortName(r.via), os: s?.os ?? "", online: s?.online ?? true });
-  }
-  for (const s of byIp.values()) {
-    if (!peers.has(s.ip) && isTailnetIPv4(s.ip)) peers.set(s.ip, { ...s });
-  }
-  return [...peers.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // --- which nodes to offer -------------------------------------------------------

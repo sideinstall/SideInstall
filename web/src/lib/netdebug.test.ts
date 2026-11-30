@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodeMessage, hex, parseHeaderLines, parseHex, parseTarget, showBytes } from "./netdebug";
+import { encodeMessage, hex, isIpLiteral, parseHeaderLines, parseHex, parseTarget, showBytes } from "./netdebug";
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 
@@ -49,10 +49,17 @@ describe("parseHeaderLines", () => {
 
 describe("parseTarget", () => {
   it("reads hosts with and without a port", () => {
-    expect(parseTarget("192.168.66.102:50891")).toEqual({ host: "192.168.66.102", port: 50891 });
+    expect(parseTarget("192.168.1.23:50891")).toEqual({ host: "192.168.1.23", port: 50891 });
     expect(parseTarget("iphone171")).toEqual({ host: "iphone171", port: 0 });
     expect(parseTarget(" gsa.apple.com:443 ")).toEqual({ host: "gsa.apple.com", port: 443 });
     expect(parseTarget("[fd7a:115c:a1e0::2]:62078")).toEqual({ host: "fd7a:115c:a1e0::2", port: 62078 });
+    expect(parseTarget("2001:db8::1")).toEqual({ host: "2001:db8::1", port: 0 });
+    expect(parseTarget("[2001:db8::1]")).toEqual({ host: "2001:db8::1", port: 0 });
+  });
+
+  it("tells IP literals from names", () => {
+    expect(["192.168.1.23", "2001:db8::1", "::1"].every(isIpLiteral)).toBe(true);
+    expect(["iphone171", "gsa.apple.com", "1.2.3"].some(isIpLiteral)).toBe(false);
   });
 
   it("rejects what it can't read", () => {

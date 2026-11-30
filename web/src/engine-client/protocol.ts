@@ -22,7 +22,9 @@ export type EngineRequest = { id: number } & (
   | { method: "tailscaleSetExitNode"; params: { id: string } }
   | { method: "tailscalePing"; params: { addr: string } }
   | { method: "tcpPing"; params: { host: string; port: number; timeoutMs: number } }
-  | { method: "netConnect"; params: { session: string; host: string; port: number } }
+  | { method: "netConnect"; params: { session: string; host: string; port: number; proto?: "tcp" | "udp" } }
+  | { method: "icmpEcho"; params: { host: string; ttl: number; timeoutMs: number; seq: number } }
+  | { method: "udpProbe"; params: { host: string; port: number; ttl: number; timeoutMs: number } }
   | { method: "netListen"; params: { session: string; port: number } }
   | { method: "netSend"; params: { session: string; conn: number; data: Uint8Array } }
   | { method: "netClose"; params: { session: string } }
@@ -114,6 +116,24 @@ export interface NetEvent {
   data?: Uint8Array;
   /** Why a connection ended, when it failed. */
   error?: string;
+}
+
+/**
+ * What one ICMP echo or UDP probe through the tailnet found (our
+ * tailscale-web build, third_party/tailscale-web/internal/network/probe.go).
+ */
+export interface ProbeResult {
+  /**
+   * "reply": echo reply or data back; "time_exceeded": a router dropped it
+   * (hop limit ran out); "port_unreachable": the destination answered
+   * (traceroute reached it); "unreachable": another ICMP unreachable.
+   */
+  kind: "reply" | "time_exceeded" | "port_unreachable" | "unreachable" | "timeout" | "error";
+  /** Who answered: the destination or the router; "" on a timeout. */
+  from: string;
+  rttMs: number;
+  icmpType: number;
+  icmpCode: number;
 }
 
 /** tailscale-web's ping: ICMP through the tailnet. */
@@ -340,7 +360,7 @@ export interface TailscaleStatus extends TailscaleState {
 
 /** A subnet route on the tailnet: a LAN reachable through a subnet router. */
 export interface SubnetRoute {
-  /** IPv4 CIDR, e.g. "192.168.66.0/24". */
+  /** IPv4 CIDR, e.g. "192.168.1.0/24". */
   prefix: string;
   /** Short name of the subnet router that serves it. */
   via: string;
@@ -372,6 +392,8 @@ export interface EngineResults {
   /** Time to open (then close) a TCP connection. */
   tcpPing: { ms: number };
   netConnect: { conn: number; ms: number };
+  icmpEcho: ProbeResult;
+  udpProbe: ProbeResult;
   /** The page's own tailnet address and the port it listens on. */
   netListen: { address: string };
   netSend: null;

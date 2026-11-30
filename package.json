@@ -7,8 +7,9 @@
   ],
   "scripts": {
     "build:engine": "sh scripts/build-engine.sh",
-    "dev": "npm run build:engine && npm --workspace web run dev",
-    "build": "npm run build:engine && npm --workspace web run build",
+    "build:tailscale": "sh scripts/build-tailscale.sh",
+    "dev": "npm run build:engine && npm run build:tailscale && npm --workspace web run dev",
+    "build": "npm run build:engine && npm run build:tailscale && npm --workspace web run build",
     "check": "npm --workspace web run check",
     "bridge": "npm --workspace tools/dev-bridge start --"
   }

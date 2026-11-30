@@ -426,6 +426,8 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 - smoltcp 有 TCP、UDP、ICMP、raw socket，每個 socket 可設 hop limit（TTL）；ICMP socket 綁在 `IcmpEndpoint::Udp(port)` 就收得到那個 UDP 埠的 ICMP 錯誤（traceroute 用）；TCP 收到 RST 會進 Closed。
 - 另一條便宜的路（C0）：保留 gVisor，只 fork tailscale-web 開放更多 API。Go 那邊 `dialer.NetstackDialUDP` 已經接好，只差 JS 綁定；ICMP、TTL 和錯誤事件要直接用 gVisor 的 tcpip API 寫。
 
+**決定（2026-12-01）：C0。** tailscale-web 的 Go 原始碼放進 `third_party/tailscale-web` 自己編（`scripts/build-tailscale.sh`，不再用 npm 套件），多開放 `dialUDP`、`peers()`（結構化，取代解析 `status()` 文字）、`icmpEcho`（任意 IPv4／IPv6，可設 TTL）和 `udpProbe`（TTL ＋ IP_RECVERR，收 time exceeded／unreachable，做 traceroute）；連線的 `write()` 依序完成並回傳 Promise，另有 `onClose` 回報 RST 這類結束原因。gVisor 的 ICMP socket 收不到 ICMP 錯誤，所以 traceroute 用 UDP 探測。
+
 ### 取得 pairing file 進度（2026-11-30）
 
 - [x] engine：`pairViaHelper`（`pair_host.rs`）用 idevice 0.1.68 的 `PairableHost` 跑 pair-setup。idevice 已經有完整的 responder（handshake、SRP 伺服器端、M1–M6、TXT 記錄、authTag），不用自己移植。mDNS 封包（`mdns.rs`）參考 BariStore 的格式（MIT）。

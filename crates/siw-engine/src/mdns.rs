@@ -6,7 +6,8 @@
 //! records (identifier, authTag, name…), the helper's address and port.
 //!
 //! The record layout follows BariStore's `src/mdns.rs` (MIT, device-proven
-//! on iOS 27): PTR, SRV, TXT and one A record in a single response, with the
+//! on iOS 27): PTR, SRV, TXT and one address record (A, or AAAA when the
+//! helper is reached over IPv6) in a single response, with the
 //! cache-flush bit on the records only this host answers. Apple's
 //! mDNSResponder takes unsolicited multicast responses into its cache
 //! whatever the source port, which is what lets a plain script send them.
@@ -20,6 +21,7 @@ pub const SERVICE: &str = "_remotepairing-pairable-host._tcp.local";
 pub const TTL: u32 = 75 * 60;
 
 const A: u16 = 1;
+const AAAA: u16 = 28;
 const PTR: u16 = 12;
 const TXT: u16 = 16;
 const SRV: u16 = 33;
@@ -29,8 +31,9 @@ pub struct Announcement<'a> {
     pub instance: &'a str,
     /// Host label the SRV record points at (`<label>.local`).
     pub host_label: &'a str,
-    /// The helper's IPv4 address, where the iPhone connects.
-    pub address: [u8; 4],
+    /// The helper's address, where the iPhone connects: an A record for
+    /// IPv4, AAAA for IPv6.
+    pub address: std::net::IpAddr,
     /// The helper's port for the iPhone.
     pub port: u16,
     pub txt: &'a [(String, String)],
@@ -59,7 +62,7 @@ fn record(owner: &str, kind: u16, rdata: &[u8], ttl: u32, unique: bool) -> Vec<u
 }
 
 impl Announcement<'_> {
-    /// One mDNS response with PTR, SRV, TXT and A. TTL 0 makes the goodbye.
+    /// One mDNS response with PTR, SRV, TXT and A (or AAAA). TTL 0 makes the goodbye.
     pub fn packet(&self, ttl: u32) -> Vec<u8> {
         let service = SERVICE;
         let full = format!("{}.{service}", self.instance);
@@ -81,7 +84,10 @@ impl Announcement<'_> {
             record(service, PTR, &name(&full), ttl, false),
             record(&full, SRV, &srv, ttl, true),
             record(&full, TXT, &txt, ttl, true),
-            record(&host, A, &self.address, ttl, true),
+            match self.address {
+                std::net::IpAddr::V4(a) => record(&host, A, &a.octets(), ttl, true),
+                std::net::IpAddr::V6(a) => record(&host, AAAA, &a.octets(), ttl, true),
+            },
         ];
         // ID 0; flags: response, authoritative; no questions; 4 answers.
         let mut out = vec![0, 0, 0x84, 0, 0, 0];
@@ -102,7 +108,7 @@ mod tests {
         Announcement {
             instance: "0D7E8C8B-1C55-4D35-A1AF-5A1B5D1E7E21",
             host_label: "siw-0123456789abcdef",
-            address: [192, 168, 68, 67],
+            address: std::net::IpAddr::V4([192, 168, 1, 10].into()),
             port: 50890,
             txt,
         }
@@ -157,7 +163,19 @@ mod tests {
         assert_eq!(&seen[2].3[1..21], b"name=Sideinstall Web");
 
         assert_eq!((seen[3].0.as_str(), seen[3].1), ("siw-0123456789abcdef.local", A));
-        assert_eq!(seen[3].3, vec![192, 168, 68, 67]);
+        assert_eq!(seen[3].3, vec![192, 168, 1, 10]);
+    }
+
+    #[test]
+    fn ipv6_helper_gets_an_aaaa_record() {
+        let mut a = sample(&[]);
+        a.address = "2001:db8::66".parse().unwrap();
+        let p = a.packet(TTL);
+        // The address record comes last: its type, then 16 bytes of address at the end.
+        let rdata = &p[p.len() - 16..];
+        assert_eq!(rdata, &"2001:db8::66".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        let kind = &p[p.len() - 16 - 10..p.len() - 16 - 8];
+        assert_eq!(kind, &AAAA.to_be_bytes());
     }
 
     #[test]

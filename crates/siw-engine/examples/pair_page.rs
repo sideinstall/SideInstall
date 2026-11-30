@@ -8,7 +8,7 @@
 //! it goes in the announcement's A record. The code is printed, and written
 //! to the pin file when one is given (fake_iphone --pin-file reads it).
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use idevice::remote_pairing::{PairableHost, PairableHostInfo, RpPairingFile, RpPairingSocket};
 use siw_engine::mdns::{Announcement, TTL};
@@ -19,7 +19,12 @@ use tokio::io::AsyncWriteExt;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let relay = args.get(1).cloned().unwrap_or_else(|| "127.0.0.1:50891".into());
-    let address: Ipv4Addr = args.get(2).map(|a| a.parse()).transpose()?.unwrap_or(Ipv4Addr::new(127, 0, 0, 1));
+    let address: IpAddr = args.get(2).map(|a| a.parse()).transpose()?.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    // Over IPv6 the page sends 0.0.0.0 as the interface, like the engine does.
+    let interface = match address {
+        IpAddr::V4(a) => a,
+        IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+    };
     let pin_file = args.get(3).cloned();
 
     let suffix = unique_suffix();
@@ -28,10 +33,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info.identifier = file.identifier().to_string();
     let txt = info.mdns_txt_records(file.identifier());
     let label = format!("siw-{suffix}");
-    let advert = Announcement { instance: file.identifier(), host_label: &label, address: address.octets(), port: 50890, txt: &txt };
+    let advert = Announcement { instance: file.identifier(), host_label: &label, address: address.into(), port: 50890, txt: &txt };
 
     let mut stream = tokio::net::TcpStream::connect(&relay).await?;
-    stream.write_all(&hello(address, &advert.packet(TTL), &advert.packet(0))).await?;
+    stream.write_all(&hello(interface, &advert.packet(TTL), &advert.packet(0))).await?;
     let (tag, version) = read_frame(&mut stream).await.map_err(|e| e.to_string())?;
     println!("relay answered {} {version}", String::from_utf8_lossy(&tag));
     println!("announcing {} ({})", file.identifier(), txt.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "));

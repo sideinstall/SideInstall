@@ -4,7 +4,7 @@
   // iPhone's connection through; the engine does the pairing itself.
   import { engine, EngineCallError } from "../engine-client";
   import type { PairResult, PairingEvent } from "../engine-client/protocol";
-  import { parseHostPort } from "../lib/host-port";
+  import { formatHostPort, parseHostPort } from "../lib/host-port";
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
   import { pairingStore } from "../state/pairing.svelte";
@@ -65,8 +65,7 @@
   const elapsed = $derived(running ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0);
 
   function helperLabel(): string {
-    if (!helper) return helperHost.trim();
-    return helper.port === HELPER_PORT ? helper.host : `${helper.host}:${helper.port}`;
+    return helper ? formatHostPort(helper, HELPER_PORT) : helperHost.trim();
   }
 
   async function describeRoute(): Promise<string> {
@@ -169,7 +168,7 @@
   function describe(err: EngineCallError): string {
     const known = [
       "refused", "blocked", "timeout", "unreachable", "not_helper", "connection_lost",
-      "wrong_code", "rejected", "not_ipv4",
+      "wrong_code", "rejected", "not_ip",
     ];
     if (err.code === "helper_error") return t("pair.err.helper_error", { message: err.message });
     if (err.code && known.includes(err.code)) return t(`pair.err.${err.code}` as I18nKey);
@@ -209,7 +208,7 @@
   const stageText = $derived.by(() => {
     switch (stage) {
       case "connecting":
-        return t("pair.stage.connecting", { host: helper?.host ?? "?", port: helper?.port ?? HELPER_PORT, route: route || "…", s: elapsed });
+        return t("pair.stage.connecting", { target: helper ? formatHostPort({ ...helper, port: helper.port }, -1) : "?", route: route || "…", s: elapsed });
       case "advertising":
         return t("pair.stage.advertising", { name: HOST_NAME });
       case "device":

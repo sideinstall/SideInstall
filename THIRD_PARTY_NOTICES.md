@@ -11,13 +11,15 @@ into this repository from other projects.
 | `crates/siw-apple` | BariStore `src/apple/*`, `src/srp.rs` | MIT | GrandSlam sign-in, two-factor, anisette v3 client, developer services, SRP |
 | `crates/siw-sign` | BariStore `src/sign/*`, `src/der.rs`, `src/icons.rs`, `src/apple/portal.rs` (key and CSR), `src/install.rs` (certificate chain, entitlements from the profile), Apple certificate assets | MIT | IPA reading and signing, CMS, PKCS#12, CSR, CgBI icons |
 | `crates/siw-engine/src/flows.rs` | BariStore `src/install.rs` | MIT | App ID naming, reuse and app-group rules for installs and refreshes |
+| `third_party/tailscale-web` | [adrianosela/tailscale-web](https://github.com/adrianosela/tailscale-web) at `b333601` | MIT (its own LICENSE file is kept there) | The Go program that runs a Tailscale node in the browser; our changes are listed in its README |
+| `web/src/tailscale-pkg/wasm_exec.js` (copied at build time) | The Go distribution's `lib/wasm/wasm_exec.js` | BSD-3-Clause (the Go Authors) | Glue that runs Go's WebAssembly |
 | `crates/siw-http/certs/AppleRootCA.cer`, `AppleRootCAG3.cer` | Apple's public root certificates (https://www.apple.com/certificateauthority/) | Apple's terms for its CA certificates | Trust roots for gsa.apple.com, which Mozilla's store doesn't include |
 
 The TLS trust store also includes `webpki-roots` (Mozilla's CA list, data under CDLA-Permissive-2.0).
 
 Libraries used as dependencies, not copied, are credited in
 [docs/code-architecture.md](docs/code-architecture.md) section 12. They include
-jkcoxson/idevice (MIT), whose `PairableHost` runs the pairing.
+jkcoxson/idevice (MIT), whose `PairableHost` runs the pairing, and tailscale.com (BSD-3-Clause) and gVisor (Apache-2.0), which the tailscale-web build compiles in.
 
 ## BariStore
 

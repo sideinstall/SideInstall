@@ -152,10 +152,19 @@ pub async fn pair_via_helper(
     on_event: js_sys::Function,
 ) -> Result<String, JsValue> {
     let dialer = Dialer::new(dialer);
-    let address: Ipv4Addr = helper_host
+    let address: std::net::IpAddr = helper_host
         .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
         .parse()
-        .map_err(|_| step_error("helper_address", "not_ipv4", "the helper address must be an IPv4 address"))?;
+        .map_err(|_| step_error("helper_address", "not_ip", "the helper address must be an IPv4 or IPv6 address"))?;
+    // The interface the helper sends the announcement on. Reached over
+    // IPv6, the page doesn't know the helper's IPv4: 0.0.0.0 lets it use its
+    // default interface (the announcement then carries an AAAA record).
+    let interface = match address {
+        std::net::IpAddr::V4(a) => a,
+        std::net::IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
+    };
 
     // A fresh host identity for this pairing. The identifier is a UUID made
     // from a unique name, so two pairings never share one on an iPhone.
@@ -168,7 +177,7 @@ pub async fn pair_via_helper(
     let announcement = Announcement {
         instance: pairing_file.identifier(),
         host_label: &host_label,
-        address: address.octets(),
+        address,
         port: device_port,
         txt: &txt,
     };
@@ -178,7 +187,7 @@ pub async fn pair_via_helper(
     tracing::info!("dialing the helper at {helper_host}:{helper_port}");
     let mut stream = dial(&dialer, "dial_helper", &helper_host, helper_port).await?;
     stream
-        .write_all(&hello(address, &announce, &goodbye))
+        .write_all(&hello(interface, &announce, &goodbye))
         .await
         .map_err(|e| link_error("helper", LinkError::Io(e)))?;
 

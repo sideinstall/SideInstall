@@ -160,9 +160,24 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 
 ## 12. 網路除錯（設定 › 網路除錯）
 
-經網頁自己的連線（tailscale-web 或 Wisp relay）測試連不連得到，不用另外開終端機：
+經網頁自己的連線（tailscale-web 或 Wisp relay）測試連不連得到，不用另外開終端機。位址可以是 IPv4、IPv6（`2001:db8::1` 或 `[2001:db8::1]:埠`）或主機名稱：
 
 - **curl**：方法加網址，可加標頭和內容。輸出像 `curl -v`：`*` 連線過程（連線、TLS 版本和加密套件、憑證驗證），`>` 送出的標頭，`<` 收到的標頭，最後是內容。用的是 engine 自己的 HTTP/1.1 和 TLS（`siw-http` 的 `send_traced`），不跟隨轉址，內容最多 4 MB。
-- **ping**：「TCP 連線」量建立 TCP 連線的時間（瀏覽器送不了 ICMP），每種連線方式都能用；「Tailscale ping」是 tailscale-web 的 ICMP ping，只能打 tailnet 節點，會顯示直連還是經 DERP。
-- **路徑**：瀏覽器做不了 TTL，所以不是真的 traceroute，而是列出網頁實際會走的路：模式 A 是「這個網頁 → 直連或 DERP → tailnet 節點、subnet router 或出口節點 → 目標」，並標出私有位址只靠出口節點到不了；Wisp 是「這個網頁 → relay → 目標」。目標加上 `:埠` 會在最後試連一次。
-- **netcat**：TCP 連到 `IP:埠`，或（只有模式 A）在網頁自己的 100.x 上監聽一個埠，讓 tailnet 上的其他機器連進來；可以用文字（選換行）或 hex 送訊息，收到的可列印文字照原樣顯示，其他用 hex。UDP 目前不能用：tailscale-web 沒有 UDP，WISPProxy 也關掉了 UDP stream。
+- **ping**：
+  - 「TCP 連線」量建立 TCP 連線的時間，每種連線方式都能用。
+  - 「ICMP（經 tailnet）」只有模式 A：真的 ICMP echo，從網頁自己的 tailnet 節點送出，可以打 tailnet 節點、subnet route 或出口節點後面的任何 IPv4／IPv6 位址。用來確認出口節點會不會轉送 IPv6：ping 一個公網 IPv6 位址。
+  - 「Tailscale ping」是 Tailscale 自己的節點 ping，只能打 tailnet 節點，會顯示直連還是經 DERP。
+- **路徑**：先列出網頁會走的路（這個網頁 → 直連或 DERP → tailnet 節點、subnet router 或出口節點 → 目標），模式 A 再做一次真的 UDP traceroute（TTL 從 1 往上，收 time exceeded 和 port unreachable，最多 20 跳，連續 4 跳沒回應就停）。出口節點或 tailnet 不一定會把 ICMP 錯誤送回來，這時每跳都是 `*`。目標加上 `:埠` 會在最後試連一次 TCP。
+- **netcat**：TCP 連到 `IP:埠`；模式 A 也可以用 UDP（每次送出、每則收到都是一個 datagram，對方回 port unreachable 時會報錯結束），或在網頁自己的 100.x 上監聽 TCP 埠讓 tailnet 上的其他機器連進來。可以用文字（選換行）或 hex 送訊息。Wisp 模式沒有 UDP：WISPProxy 關掉了 UDP stream。
+
+ICMP、traceroute 和 UDP 是我們自己編的 tailscale-web 加的（`third_party/tailscale-web`）：ICMP 和 UDP 探測直接用 netstack 裡的 gVisor stack（用 reflection 讀 netstack.Impl 沒匯出的 `ipstack`），換 tailscale 版本時要確認這個欄位還在（找不到會直接報錯，不會亂跑）。
+
+## 13. 經 IPv6 連小幫手
+
+iOS 的 Tailscale 不能當 subnet router，出口節點又不會轉送到它自己的區網，所以 iPhone 自己當出口節點時，網頁連不到小幫手的區網 IPv4。區網有公網 IPv6 的話，可以改經出口節點走 IPv6：
+
+1. 先確認出口節點會轉送 IPv6：網路除錯 › ping › ICMP，打一個公網 IPv6 位址（或小幫手的 IPv6）。
+2. 小幫手啟動時會印出 `[IPv6]:50891`（shell 版需要這台有 IPv6，listener 會同時收 IPv4 和 IPv6；Swift 版本來就同時收）。
+3. 「在這裡配對」的小幫手位址填 `[IPv6]:50891`（或直接貼 IPv6 位址）。網頁會在 mDNS 廣播裡放 AAAA 記錄，iPhone 經 IPv6 連小幫手；告訴小幫手的網卡是 0.0.0.0，讓它用預設網卡送廣播。
+
+在 Mac 上用 `::1` 測過一整條：網頁（`examples/pair_page`）→ shell 小幫手 → 假 iPhone，跟 IPv4 一樣跑到 M4。

@@ -51,8 +51,13 @@ export interface Target {
   port: number;
 }
 
+/** An IPv4 or IPv6 literal (not a name). */
+export function isIpLiteral(host: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || (/^[0-9a-f:.]+$/i.test(host) && host.includes(":"));
+}
+
 /**
- * "host", "host:port", "1.2.3.4:80", "[fd7a::1]:22" → host and port. The
+ * "host", "host:port", "1.2.3.4:80", "[fd7a::1]:22", "2001:db8::1" → host and port. The
  * host may be a name (a tailnet machine name, a DNS name). Null when it
  * can't be read or the port is out of range.
  */
@@ -64,6 +69,9 @@ export function parseTarget(text: string): Target | null {
   if (v6) {
     host = v6[1];
     portText = v6[2];
+  } else if (/^[0-9a-f]*:[0-9a-f:.]*$/i.test(s) && (s.match(/:/g) ?? []).length >= 2) {
+    // A bare IPv6 address (no port: that needs the brackets).
+    host = s;
   } else {
     const m = /^([a-z0-9.-]+)(?::(\d+))?$/i.exec(s);
     if (!m) return null;

@@ -3,6 +3,7 @@
 node_modules/
 dist/
 /web/src/engine-pkg/
+/web/src/tailscale-pkg/
 
 # Secrets: never commit pairing files, Apple sessions, or test account data
 *.mobiledevicepairing

@@ -17,7 +17,7 @@
 
 ## 開發
 
-需要 rustup（含 `wasm32-unknown-unknown` target）、wasm-bindgen-cli（版本要跟 `Cargo.lock` 裡的 wasm-bindgen 一樣）、Node 20.19 以上、Python 3（配對小幫手）。
+需要 rustup（含 `wasm32-unknown-unknown` target）、wasm-bindgen-cli（版本要跟 `Cargo.lock` 裡的 wasm-bindgen 一樣）、Go（`third_party/tailscale-web/go.mod` 寫的版本以上，編模式 A 用的 tailscale-web）、Node 20.19 以上。
 
 ```bash
 npm install
@@ -25,6 +25,10 @@ npm install
 
 ```bash
 npm run build:engine
+```
+
+```bash
+npm run build:tailscale
 ```
 
 ```bash
@@ -47,6 +51,7 @@ sh scripts/publish-site.sh ../sideinstall.github.io
 | `crates/siw-sign` | 讀 IPA、簽署、CSR、PKCS#12 |
 | `crates/siw-engine` | 編成 WASM 的核心：配對、裝置工作階段、安裝和續簽流程 |
 | `web/` | Vite + Svelte 5 網頁，engine 跑在 Worker 裡 |
+| `third_party/tailscale-web` | 我們自己編的 tailscale-web（MIT）：多了 UDP、ICMP echo、traceroute 探測和結構化的節點清單，見它的 README |
 | `tools/dev-bridge` | 開發用的 WebSocket 轉 TCP 橋接（不會上線） |
 | `tools/bg-test` | Safari 背景執行測試（不會上線） |
 

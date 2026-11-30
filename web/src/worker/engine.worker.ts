@@ -304,6 +304,16 @@ async function handle(req: EngineRequest): Promise<unknown> {
         err: r.err ?? "",
       };
     }
+    case "icmpEcho": {
+      if (!tailscaleStarted) throw codeError("no_connection", "ICMP needs Tailscale (Settings › Connection).");
+      const { host, ttl, timeoutMs, seq } = req.params;
+      return tailscale.icmpEcho(host, ttl, timeoutMs, seq);
+    }
+    case "udpProbe": {
+      if (!tailscaleStarted) throw codeError("no_connection", "Traceroute needs Tailscale (Settings › Connection).");
+      const { host, port, ttl, timeoutMs } = req.params;
+      return tailscale.udpProbe(host, port, ttl, timeoutMs);
+    }
     case "tcpPing": {
       const { host, port, timeoutMs } = req.params;
       const started = performance.now();
@@ -313,10 +323,18 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return { ms };
     }
     case "netConnect": {
-      const { session, host, port } = req.params;
+      const { session, host, port, proto } = req.params;
       closeNetSession(session);
       const started = performance.now();
-      const sock = await dialer().dial(host, port);
+      let sock: JsSocket;
+      if (proto === "udp") {
+        if (connection?.mode !== "tailscale" || !tailscaleStarted) {
+          throw codeError("unsupported", "UDP needs Tailscale (Settings › Connection): WISPProxy has UDP streams turned off.");
+        }
+        sock = await tailscale.dialUdp(host, port);
+      } else {
+        sock = await dialer().dial(host, port);
+      }
       const ms = performance.now() - started;
       return { conn: addConnection(session, sock), ms };
     }
