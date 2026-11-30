@@ -295,6 +295,16 @@ export interface TailscaleStatus extends TailscaleState {
   exitNodes: { id: string; hostName: string; dnsName: string; tailscaleIP: string; online: boolean; active: boolean }[];
   /** The tailnet's other nodes (empty until Tailscale runs). */
   peers: NetworkPeer[];
+  /** Approved IPv4 subnet routes, to tell whether a LAN address is reachable. */
+  subnetRoutes?: SubnetRoute[];
+}
+
+/** A subnet route on the tailnet: a LAN reachable through a subnet router. */
+export interface SubnetRoute {
+  /** IPv4 CIDR, e.g. "192.168.66.0/24". */
+  prefix: string;
+  /** Short name of the subnet router that serves it. */
+  via: string;
 }
 
 /**

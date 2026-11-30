@@ -96,7 +96,12 @@ function tailscaleStatus(): TailscaleStatus {
         active: n.active,
       }))
     : [];
-  return { ...s, exitNodes, peers: tailscaleStarted ? tailscale.listPeers() : [] };
+  return {
+    ...s,
+    exitNodes,
+    peers: tailscaleStarted ? tailscale.listPeers() : [],
+    subnetRoutes: tailscaleStarted ? tailscale.listSubnetRoutes() : [],
+  };
 }
 
 async function startTailscale(): Promise<TailscaleStatus> {

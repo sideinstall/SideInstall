@@ -10,7 +10,7 @@
 //   read loosely: the IP is the first column and the OS is whichever column
 //   names a known OS.
 
-import type { NetworkPeer } from "../engine-client/protocol";
+import type { NetworkPeer, SubnetRoute } from "../engine-client/protocol";
 
 export interface RouteEntry {
   prefix: string;
@@ -153,4 +153,49 @@ export function suggestHost(peers: NetworkPeer[], device: { name: string; model:
   const exit = exitNodeIp ? peers.find((p) => p.ip === exitNodeIp) : undefined;
   if (exit && fits(exit)) return exit.ip;
   return pickList(peers, { ...device, host: "" }).find((p) => p.online && fits(p))?.ip ?? "";
+}
+
+// --- subnet routes ---------------------------------------------------------------
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p) || Number(p) > 255) return null;
+    n = n * 256 + Number(p);
+  }
+  return n;
+}
+
+function cidrContains(prefix: string, ip: string): boolean {
+  const [net, bitsText] = prefix.split("/");
+  const bits = Number(bitsText);
+  const a = ipv4ToInt(net);
+  const b = ipv4ToInt(ip);
+  if (a === null || b === null || !Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const size = 2 ** (32 - bits);
+  return Math.floor(a / size) === Math.floor(b / size);
+}
+
+/**
+ * The tailnet's IPv4 subnet routes (what subnet routers advertise and the
+ * admin console approved), from getRoutes(): not exit routes, not a node's
+ * own 100.x, only the active (primary) router for each prefix.
+ */
+export function subnetRoutes(routes: Array<RouteEntry & { isPrimary?: boolean; isExitRoute?: boolean }>): SubnetRoute[] {
+  return routes
+    .filter((r) => r.via !== "self" && !r.isExitRoute && r.isPrimary !== false)
+    .filter((r) => /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(r.prefix) && !isTailnetIPv4(r.prefix.split("/")[0]))
+    .map((r) => ({ prefix: r.prefix, via: shortName(r.via) }));
+}
+
+/** The subnet route that reaches this IPv4 address (the longest prefix), if any. */
+export function routeFor(ip: string, routes: SubnetRoute[]): SubnetRoute | null {
+  let best: SubnetRoute | null = null;
+  for (const r of routes) {
+    if (!cidrContains(r.prefix, ip)) continue;
+    if (!best || Number(r.prefix.split("/")[1]) > Number(best.prefix.split("/")[1])) best = r;
+  }
+  return best;
 }

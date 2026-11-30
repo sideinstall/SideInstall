@@ -4,16 +4,19 @@
   // iPhone's connection through; the engine does the pairing itself.
   import { engine, EngineCallError } from "../engine-client";
   import type { PairResult, PairingEvent } from "../engine-client/protocol";
+  import { parseHostPort } from "../lib/host-port";
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
   import { pairingStore } from "../state/pairing.svelte";
   import { app } from "../state/app-state.svelte";
-  import { addPairedDevice, connectionReady, networkPeers } from "./actions";
+  import { routeFor } from "../worker/tailnet-peers";
+  import { addPairedDevice, connectionReady, nodeLabel } from "./actions";
   import HostPicker from "./HostPicker.svelte";
 
   let { onPaired }: { onPaired?: () => void } = $props();
 
   const HOST_NAME = "Sideinstall Web";
+  /** The helpers' page-side port; "ip:port" in the field picks another. */
   const HELPER_PORT = 50891;
   const DEVICE_PORT = 50890;
 
@@ -46,7 +49,8 @@
   const command = `curl -fsSL ${HELPERS}/pair-helper.sh | sh`;
   const swiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
-  const canStart = $derived(!running && isIpv4(helperHost.trim()) && connectionReady());
+  const helper = $derived(parseHostPort(helperHost, HELPER_PORT));
+  const canStart = $derived(!running && !!helper && connectionReady());
 
   $effect(() => {
     localStorage.setItem("siw.pair", JSON.stringify({ helperHost, deviceHost }));
@@ -60,11 +64,21 @@
   });
   const elapsed = $derived(running ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0);
 
+  function helperLabel(): string {
+    if (!helper) return helperHost.trim();
+    return helper.port === HELPER_PORT ? helper.host : `${helper.host}:${helper.port}`;
+  }
+
   async function describeRoute(): Promise<string> {
     const mode = app.state?.connection.mode;
     if (mode === "tailscale") {
-      const list = await networkPeers().catch(() => null);
-      return list?.exitNodeName ? t("pair.route.exit", { exit: list.exitNodeName }) : t("pair.route.tailnet");
+      // A subnet router is what reaches a LAN address; an exit node only
+      // carries internet traffic and usually doesn't reach its own LAN.
+      const st = await engine.call("tailscaleStatus", {}).catch(() => null);
+      const subnet = helper ? routeFor(helper.host, st?.subnetRoutes ?? []) : null;
+      if (subnet) return t("pair.route.subnet", { via: subnet.via, prefix: subnet.prefix });
+      const exit = st?.exitNodes.find((n) => n.id === st.exitNodeId);
+      return exit ? t("pair.route.exitOnly", { exit: nodeLabel(exit) }) : t("pair.route.none");
     }
     return mode === "wisp" ? t("pair.route.wisp") : t("pair.route.dev");
   }
@@ -113,10 +127,10 @@
     pipUnavailable = !(board?.enter() ?? false);
     startedAt = now = Date.now();
     stage = "connecting";
-    board?.show({ title: t("pip.connecting"), big: helperHost.trim(), small: t("pip.connectingSmall") });
+    board?.show({ title: t("pip.connecting"), big: helperLabel(), small: t("pip.connectingSmall") });
     void describeRoute().then((r) => {
       route = r;
-      if (stage === "connecting") board?.show({ title: t("pip.connecting"), big: helperHost.trim(), small: r });
+      if (stage === "connecting") board?.show({ title: t("pip.connecting"), big: helperLabel(), small: r });
     });
     void run();
   }
@@ -125,8 +139,8 @@
     try {
       const r = await engine.call("pairViaHelper", {
         bridgeUrl: "",
-        helperHost: helperHost.trim(),
-        helperPort: HELPER_PORT,
+        helperHost: helper!.host,
+        helperPort: helper!.port,
         devicePort: DEVICE_PORT,
         hostName: HOST_NAME,
       });
@@ -195,7 +209,7 @@
   const stageText = $derived.by(() => {
     switch (stage) {
       case "connecting":
-        return t("pair.stage.connecting", { host: helperHost.trim(), port: HELPER_PORT, route: route || "…", s: elapsed });
+        return t("pair.stage.connecting", { host: helper?.host ?? "?", port: helper?.port ?? HELPER_PORT, route: route || "…", s: elapsed });
       case "advertising":
         return t("pair.stage.advertising", { name: HOST_NAME });
       case "device":
@@ -235,7 +249,6 @@
       <input
         type="text"
         bind:value={helperHost}
-        inputmode="decimal"
         placeholder="192.168.1.23"
         autocomplete="off"
         spellcheck="false"
@@ -279,9 +292,9 @@
     {#if failure}
       <p class="bad" aria-live="polite">{failure}</p>
       {#if failedWhile === "connecting"}
-        <p class="muted">{t("pair.hint.reach", { host: helperHost.trim(), route: route || "…" })}</p>
-        <p class="muted">{t("pair.hint.capture")}</p>
-        <code class="mono capture">sudo tcpdump -ni any 'tcp port {HELPER_PORT} or udp port 5353'</code>
+        <p class="muted">{t("pair.hint.reach", { host: helper?.host ?? "?", route: route || "…" })}</p>
+        <p class="muted">{t("pair.hint.capture", { port: helper?.port ?? HELPER_PORT })}</p>
+        <code class="mono capture">sudo tcpdump -ni any 'tcp port {helper?.port ?? HELPER_PORT} or udp port 5353'</code>
       {/if}
     {/if}
   </section>

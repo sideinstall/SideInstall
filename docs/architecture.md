@@ -161,7 +161,11 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
     3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
   - 兩個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；shell 版也在 Ubuntu 的 dash 下測過。
 - **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
-- **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的出口節點或 subnet router 能到它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。模式 A 常見的做法是把 iPhone 自己設成出口節點，這時 ① 經 iPhone 的 Tailscale App 出去。不想讓 iPhone 當出口節點的話，可以用同一個區網裡另一台當出口節點或 subnet router；它的 IP 跟 iPhone 不同沒關係。
+- **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的 subnet router 涵蓋它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。
+  - 模式 A 要靠 subnet router：出口節點只負責上網流量，依 Tailscale 的文件和社群說法，它不會轉送到自己那一側的區網，所以 iPhone 自己當出口節點也到不了小幫手。最簡單的是小幫手那台 Linux 也裝 Tailscale，`tailscale set --advertise-routes=<它的網段>`，再到 admin console 核准這個 route；預設的 policy（全部允許）不用另外加規則。網頁的 tailscale-web 已經開著 accept-routes。
+  - 「在這裡配對」會從 tailscale-web 的路由表判斷小幫手的 IP 由哪個 subnet router 涵蓋，沒有的話直接說出來。
+  - 備案（如果 Tailscale 怎樣都到不了區網）：把小幫手的功能做進 WISPProxy，網頁經 wss 叫它送 mDNS、並由它 listen 接 iPhone 的連線再反向轉給網頁。目前不做。
+- **小幫手要極簡、好移植**：只做兩件事，送 mDNS 封包和接兩條 TCP 互轉，不回報 IP 之類的資訊。這樣任何有 listen 能力和簡單 shell 的環境都能做：iPad 的 Swift Playgrounds、iSH、a-Shell 或 rootshell 這類 App；iOS 上缺的多播，可以用 Network Debugging 這類發包工具補上。網頁的小幫手位址可以寫成 `IP:埠`，給聽在別的埠的小幫手用。
 - **配對後用哪個位址連 iPhone**：小幫手看到的是 iPhone 的 Wi-Fi IP，但模式 A 之後通常走 iPhone 在 tailnet 上的 100.x。「在這裡配對」可以先選好（預設是出口節點，如果它是 iOS 節點），沒選就存 Wi-Fi IP。
 - **網頁做的事**：產生 host 身分（Ed25519 金鑰、identifier、alt_irk）和配對碼，跑 pair-setup（SRP、TLV8、OPACK、金鑰交換），存成 RPPairing 檔（idevice 的格式，另外存 `peer_*` 欄位）。
 - **使用者在「設定」裡時，網頁要繼續跑**：從使用者的點擊開一個子母畫面小窗（canvas 畫面轉成 `<video>`），上面顯示配對碼和進度。

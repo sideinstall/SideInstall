@@ -152,7 +152,8 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 
 ### 配對時連不到小幫手
 
-「在這裡配對」會分階段顯示：連小幫手（目標 IP:50891、經哪條路、秒數）→ 小幫手開始廣播（小窗依序亮起「設定 › 隱私權與安全性 › 開發者模式 › 與 Sideinstall Web 配對」）→ iPhone 連上（輸入密碼）→ 配對碼。卡在第一步，就是網頁連不到小幫手：
+「在這裡配對」會分階段顯示：連小幫手（目標 IP:埠、經哪條路、秒數）→ 小幫手開始廣播（小窗依序亮起「設定 › 隱私權與安全性 › 開發者模式 › 與 Sideinstall Web 配對」）→ iPhone 連上（輸入密碼）→ 配對碼。卡在第一步，就是網頁連不到小幫手：
 
-- 在小幫手那台抓包：`sudo tcpdump -ni any 'tcp port 50891 or udp port 5353'`。網頁的連線是 TCP 50891，來源是出口節點（或 subnet router）在區網的 IP；mDNS 廣播是 UDP 5353。
-- 模式 A 用 iPhone 當出口節點時，連線是 iPhone 的 Tailscale App 代為發出的。可以先從另一台用同一個出口節點的機器試 `nc -vz <小幫手 IP> 50891`，確認出口節點會轉送到它自己的區網。
+- 看「經哪條路」：模式 A 要顯示「經 subnet router …」才連得到小幫手的區網 IP。顯示「只有出口節點」或「沒有 subnet router 涵蓋」的話，讓小幫手那台裝 Tailscale 並 `tailscale set --advertise-routes=<網段>`，再到 admin console 核准。出口節點不會轉送到它自己那一側的區網。
+- 在小幫手那台抓包：`sudo tcpdump -ni any 'tcp port 50891 or udp port 5353'`（小幫手聽別的埠就換成那個埠）。網頁的連線是 TCP，mDNS 廣播是 UDP 5353。
+- 小幫手位址可以寫成 `IP:埠`；只填 IP 就是 50891。

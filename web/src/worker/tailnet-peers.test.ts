@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelFamily, osFamily, parseStatusLine, pickList, suggestHost, tailnetPeers } from "./tailnet-peers";
+import { modelFamily, osFamily, parseStatusLine, pickList, routeFor, subnetRoutes, suggestHost, tailnetPeers } from "./tailnet-peers";
 
 // Shaped like `tailscale status`: IP, name, owner, OS, detail.
 const STATUS = [
@@ -148,5 +148,31 @@ describe("suggestHost", () => {
 
   it("accepts any Apple kind when the model is unknown", () => {
     expect(suggestHost(peers, { name: "", model: "" }, "100.100.1.9")).toBe("100.100.1.9");
+  });
+});
+
+describe("subnetRoutes and routeFor", () => {
+  const routes = subnetRoutes([
+    { prefix: "0.0.0.0/0", via: "iphone171.tail1234.ts.net.", isPrimary: true, isExitRoute: true },
+    { prefix: "100.100.1.1/32", via: "self", isPrimary: true, isExitRoute: false },
+    { prefix: "100.100.1.5/32", via: "nas.tail1234.ts.net.", isPrimary: true, isExitRoute: false },
+    { prefix: "192.168.66.0/24", via: "vm.tail1234.ts.net.", isPrimary: true, isExitRoute: false },
+    { prefix: "192.168.66.0/24", via: "backup.tail1234.ts.net.", isPrimary: false, isExitRoute: false },
+    { prefix: "192.168.66.96/28", via: "lab.tail1234.ts.net.", isPrimary: true, isExitRoute: false },
+    { prefix: "fd00::/64", via: "vm.tail1234.ts.net.", isPrimary: true, isExitRoute: false },
+  ]);
+
+  it("keeps the active IPv4 subnet routes only", () => {
+    expect(routes).toEqual([
+      { prefix: "192.168.66.0/24", via: "vm" },
+      { prefix: "192.168.66.96/28", via: "lab" },
+    ]);
+  });
+
+  it("finds the longest prefix that covers an address", () => {
+    expect(routeFor("192.168.66.102", routes)).toEqual({ prefix: "192.168.66.96/28", via: "lab" });
+    expect(routeFor("192.168.66.20", routes)).toEqual({ prefix: "192.168.66.0/24", via: "vm" });
+    expect(routeFor("192.168.67.1", routes)).toBeNull();
+    expect(routeFor("not an ip", routes)).toBeNull();
   });
 });
