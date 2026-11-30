@@ -9,8 +9,10 @@ out="$root/web/src/tailscale-pkg"
 mkdir -p "$out"
 cd "$root/third_party/tailscale-web"
 
-# -trimpath keeps local paths out of the published file.
-GOOS=js GOARCH=wasm go build -trimpath -ldflags='-s -w' -o "$out/main.wasm" .
+# -trimpath keeps local paths out of the published file. -buildvcs=false keeps
+# the commit out, so the file (and its hashed name on the site) only changes
+# when the code does.
+GOOS=js GOARCH=wasm go build -trimpath -buildvcs=false -ldflags='-s -w' -o "$out/main.wasm" .
 goroot="$(go env GOROOT)"
 if [ -f "$goroot/lib/wasm/wasm_exec.js" ]; then
   cp "$goroot/lib/wasm/wasm_exec.js" "$out/wasm_exec.js"
