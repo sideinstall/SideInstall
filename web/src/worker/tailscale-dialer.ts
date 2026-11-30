@@ -28,6 +28,8 @@
 import type { JsDialer, JsSocket } from "../engine-pkg/siw_engine";
 import type { Connection, ExitNode, PingResult, StorageAdapter } from "tailscale-web";
 import { openKv, type KvStore } from "../state/idb";
+import type { TailnetPeer } from "../engine-client/protocol";
+import { tailnetPeers } from "./tailnet-peers";
 
 export type { ExitNode, PingResult, StorageAdapter };
 
@@ -320,6 +322,12 @@ export function status(): TailscaleStatus {
     acceptRoutes: prefs.acceptRoutes,
     text: network.status(),
   };
+}
+
+/** The tailnet's other nodes with their 100.x, OS and state. Empty before the node runs. */
+export function listPeers(): TailnetPeer[] {
+  if (!network) return [];
+  return tailnetPeers(network.getRoutes(), network.status(), [network.localIPv4(), network.localIPv6()]);
 }
 
 /** Peers that offer to be an exit node. Empty before the node runs. */

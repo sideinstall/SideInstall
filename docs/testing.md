@@ -136,3 +136,16 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 ```
 
 它扮演 iPhone 那一方，跑 idevice 的 pair-setup，配對碼從標準輸入讀（或加 `--pin-file <檔案>`，等檔案出現再讀）。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁會顯示 `missing string field remotepairing_udid`。到這一步就表示網頁 → Wisp → 小幫手 → iPhone 整條路和配對碼都對了。
+
+## 11. 模式 A：在 tailnet 上找 iPhone
+
+在 iPhone 的 Safari 上開 https://sideinstall.github.io （或第 10 節的開發伺服器），iPhone 同時開著 Tailscale App。
+
+1. 「設定 › 連線」選 Tailscale，按「連上 Tailscale」並登入。要連 Apple 和區網，再選一個出口節點。登入過之後，重新載入網頁會自動連回 tailnet。
+2. 「裝置」頁的每支 iPhone 底下會列出 tailnet 上在線的 iPhone／iPad，可以直接點一台填進 IP。
+3. 按「在 tailnet 上找這支 iPhone」：同時對每台 iOS 節點敲配對埠（記住的埠和 49152–49159），有回應的再用這支 iPhone 的 pairing file 做配對驗證，只有配對時那支 iPhone 會接受。找到就記住它的 100.x 和埠。在模式 A 剛配對完，也會自動找一次。
+4. 「連線測試」在記住的位址連不上時，也會先在 tailnet 上找。
+
+節點清單來自 tailscale-web 的 `getRoutes()`（每個節點自己的 100.x/32 和名稱）和 `status()` 的文字（OS、在不在線）。`status()` 的格式沒有文件，只照 `tailscale status` 的欄位寬鬆地讀；讀不到 OS 時就改成試所有在線的節點。
+
+還沒驗證：iPhone 的配對埠會不會在 Tailscale 的介面上回應（網頁經 tailnet 連同一支 iPhone 的 100.x）。如果所有節點都顯示「沒有回應配對埠」，多半就是這裡不通，這時改用出口節點或 subnet router 連 iPhone 的區網 IP。

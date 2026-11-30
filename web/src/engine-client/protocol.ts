@@ -29,6 +29,7 @@ export type EngineRequest = { id: number } & (
       params: { bridgeUrl: string; helperHost: string; helperPort: number; devicePort: number; hostName: string };
     }
   | { method: "findPairingPort"; params: { host: string; hint: number } }
+  | { method: "probePairingPorts"; params: { host: string; ports: number[] } }
   | { method: "deviceConnect"; params: { target: DeviceTarget } }
   | { method: "deviceForget"; params: { deviceId: string } }
   | { method: "deviceListApps"; params: { target: DeviceTarget } }
@@ -292,6 +293,19 @@ export interface TailscaleStatus extends TailscaleState {
   /** `tailscale status`-style text. */
   text?: string;
   exitNodes: { id: string; hostName: string; tailscaleIP: string; online: boolean; active: boolean }[];
+  /** The tailnet's other nodes (empty until Tailscale runs). */
+  peers: TailnetPeer[];
+}
+
+/** A node on the tailnet, as tailscale-web reports it. */
+export interface TailnetPeer {
+  /** Its Tailscale IPv4 (100.x.y.z). */
+  ip: string;
+  /** Node name without the tailnet domain, e.g. "my-iphone". */
+  name: string;
+  /** OS as Tailscale reports it ("iOS" for iPhones and iPads, "macOS", …); "" when unknown. */
+  os: string;
+  online: boolean;
 }
 
 /** What each method resolves with. */
@@ -307,6 +321,8 @@ export interface EngineResults {
   s1Connect: S1Result;
   pairViaHelper: PairResult;
   findPairingPort: number;
+  /** The first of the ports that answered RemotePairing, or 0. */
+  probePairingPorts: number;
   deviceConnect: DeviceInfo;
   deviceForget: null;
   deviceListApps: DeviceApp[];

@@ -1,7 +1,7 @@
 // What the pages do: each user action as one async function over the app
 // state and the engine. Pages stay thin: they show state and call these.
 
-import { engine, EngineCallError } from "../engine-client";
+import { engine, EngineCallError, errorText } from "../engine-client";
 import type {
   AppleTeam,
   DeviceInfo,
@@ -11,9 +11,12 @@ import type {
   IpaInfo,
   PairResult,
   ProgressEvent,
+  TailnetPeer,
 } from "../engine-client/protocol";
+import { t } from "../lib/i18n";
 import { app, saveState } from "../state/app-state.svelte";
 import type { AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
+import { rankCandidates } from "../worker/tailnet-peers";
 
 export function state(): StateV1 {
   if (!app.state) throw new Error("state not loaded");
@@ -38,6 +41,18 @@ function uuid(): string {
 export async function applyConnection() {
   const s = state();
   await engine.call("configureConnection", { connection: plain(s.connection) });
+  // Mode A with a saved login: rejoin the tailnet now, so device and Apple
+  // calls work without a trip to Settings after every reload.
+  if (s.connection.mode === "tailscale" && tailscaleLoggedIn()) {
+    engine.call("tailscaleStart", {}).catch(() => {
+      // Settings › Connection shows the state and the error.
+    });
+  }
+}
+
+/** tailscale-web saved a node (a login) before. */
+export function tailscaleLoggedIn(): boolean {
+  return Object.keys(state().connection.tailscale.nodeState ?? {}).length > 0;
 }
 
 function plain<T>(v: T): T {
@@ -116,24 +131,107 @@ export async function removeDevice(id: string) {
 }
 
 /**
- * Opens (or reuses) the device's session. When the remembered port doesn't
- * answer, finds the pairing port again and remembers it.
+ * Opens (or reuses) the device's session. When the remembered address or
+ * port doesn't answer: in Mode A, looks for the iPhone on the tailnet; then
+ * finds the pairing port on the remembered address again. Remembers what
+ * worked.
  */
 export async function connectDevice(d: DeviceRecord): Promise<DeviceInfo> {
-  try {
-    const info = await engine.call("deviceConnect", { target: target(d) });
-    await rememberInfo(d, info);
-    return info;
-  } catch (e) {
-    const err = e as EngineCallError;
-    if (err.step !== "dial_pairing" && err.step !== "handshake") throw e;
+  if (d.host) {
+    try {
+      const info = await engine.call("deviceConnect", { target: target(d) });
+      await rememberInfo(d, info);
+      return info;
+    } catch (e) {
+      const err = e as EngineCallError;
+      if (err.step !== "dial_pairing" && err.step !== "handshake") throw e;
+    }
   }
+  if (state().connection.mode === "tailscale") {
+    try {
+      return (await findOnTailnet(d)).info;
+    } catch (e) {
+      // Without an address there is nothing else to try; with one, a
+      // subnet route may still reach it.
+      if (!d.host) throw e;
+    }
+  }
+  if (!d.host) throw new Error(t("devices.needHost"));
   const port = await engine.call("findPairingPort", { host: d.host, hint: d.pairingPort });
   d.pairingPort = port;
   await saveState();
   const info = await engine.call("deviceConnect", { target: target(d) });
   await rememberInfo(d, info);
   return info;
+}
+
+// ---------------------------------------------------------------- tailnet
+
+/** The first port iOS hands out to RemotePairing (usually the one). */
+const PAIRING_PORT = 49152;
+
+/** Ports knocked on each tailnet node: the remembered one, then the first few iOS hands out. */
+function quickPorts(d: DeviceRecord): number[] {
+  const ports = [d.pairingPort || PAIRING_PORT];
+  for (let p = PAIRING_PORT; p < PAIRING_PORT + 8; p++) if (!ports.includes(p)) ports.push(p);
+  return ports;
+}
+
+/** The tailnet's online iPhones and iPads, likeliest first (see rankCandidates). */
+export function tailnetCandidates(d: DeviceRecord, peers: TailnetPeer[]): TailnetPeer[] {
+  return rankCandidates(peers, d.name, d.host);
+}
+
+/** Joins the tailnet if needed (with a saved login only) and lists its nodes. */
+export async function tailnetPeers(): Promise<TailnetPeer[]> {
+  if (!tailscaleLoggedIn()) throw new Error(t("tailnet.notConnected"));
+  const status = await engine.call("tailscaleStart", {});
+  return status.peers;
+}
+
+export interface TailnetFound {
+  peer: TailnetPeer;
+  port: number;
+  info: DeviceInfo;
+}
+
+/**
+ * Finds the iPhone on the tailnet (Mode A): knocks the pairing port on every
+ * online iPhone/iPad node at once, then pair-verifies the ones that answer
+ * with this device's pairing file. Only the iPhone it was made with accepts
+ * it, so another iPhone on the tailnet can't be taken for this one.
+ * Remembers the address and port that worked.
+ */
+export async function findOnTailnet(d: DeviceRecord, onStep?: (text: string) => void): Promise<TailnetFound> {
+  const peers = await tailnetPeers();
+  const candidates = tailnetCandidates(d, peers);
+  if (!candidates.length) throw new Error(t("tailnet.noIphone"));
+
+  onStep?.(t("tailnet.knocking", { n: candidates.length }));
+  const ports = quickPorts(d);
+  const answers = await Promise.all(
+    candidates.map((p) => engine.call("probePairingPorts", { host: p.ip, ports }).catch(() => 0)),
+  );
+  const answered = candidates.map((peer, i) => ({ peer, port: answers[i] })).filter((a) => a.port > 0);
+  if (!answered.length) throw new Error(t("tailnet.noAnswer", { n: candidates.length }));
+
+  let lastError: unknown = null;
+  for (const { peer, port } of answered) {
+    onStep?.(t("tailnet.verifying", { name: peer.name, ip: peer.ip }));
+    try {
+      const info = await engine.call("deviceConnect", {
+        target: { deviceId: d.id, host: peer.ip, port, pairingFile: d.pairingFile },
+      });
+      d.host = peer.ip;
+      d.pairingPort = port;
+      await saveState();
+      await rememberInfo(d, info);
+      return { peer, port, info };
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw new Error(t("tailnet.notThisIphone", { n: answered.length, error: errorText(lastError) }));
 }
 
 async function rememberInfo(d: DeviceRecord, info: DeviceInfo) {

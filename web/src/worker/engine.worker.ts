@@ -12,6 +12,7 @@ import init, {
   fetchBytes,
   fetchText,
   findPairingPort,
+  probePairingPorts,
   generateTestPairingFile,
   initLogging,
   inspectIpa,
@@ -95,7 +96,7 @@ function tailscaleStatus(): TailscaleStatus {
         active: n.active,
       }))
     : [];
-  return { ...s, exitNodes };
+  return { ...s, exitNodes, peers: tailscaleStarted ? tailscale.listPeers() : [] };
 }
 
 async function startTailscale(): Promise<TailscaleStatus> {
@@ -233,6 +234,8 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const op = `port:${req.params.host}`;
       return findPairingPort(dialer(), req.params.host, req.params.hint, progress(op));
     }
+    case "probePairingPorts":
+      return probePairingPorts(dialer(), req.params.host, Uint16Array.from(req.params.ports));
     case "deviceConnect": {
       const s = await session(req.params.target);
       return JSON.parse(s.info);
