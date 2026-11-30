@@ -1,0 +1,262 @@
+# 架構
+
+## 1. 範圍
+
+**做的事：**
+- 取得 pairing file：在網頁裡配對，區網上另一台電腦或 VM 只負責廣播和轉送（第 5.4 節）。也可以匯入別的工具產生的檔案。
+- 經由 VPN 類 App 連到 iPhone 自己的 remotepairingd。
+- 登入 Apple 帳號、管理開發憑證、App ID 和描述檔。
+- 在網頁裡簽署 IPA，上傳並安裝。
+- 續簽（優先只換描述檔）、到期提醒、來源（source）和更新檢查。
+- 狀態存在瀏覽器裡，可以匯出、匯入。
+
+**不做的事：**
+- 不依賴任何會執行程式碼的 App 當主要路線（見下一節）。
+
+## 2. 設計原則
+
+1. **主要路線只依賴 Apple 內建 App（Safari、設定、檔案、捷徑）加 VPN 類 App**（Tailscale、NetBird、WireGuard、LocalDevVPN 這類）。rootshell、iSH 這類會執行程式碼的 App 隨時可能因為 App Store 審查準則 2.5.2 被下架，只能當備案。
+2. **pairing file 來源不限。** 除了網頁自己配對，也接受 idevice_pair、iLoader、SideStore 匯出的檔案。
+3. **中繼不碰機密。** 中繼只看得到加密過的資料：配對驗證本身是加密的，tunnel 是 TLS-PSK，Apple 的流量在網頁裡自己做 TLS。pairing file、Apple 帳號和憑證私鑰都不離開網頁。
+4. **網域一旦定了就不換。** 儲存空間和 passkey 都綁在 origin 上，換網域等於所有使用者的資料歸零。
+5. **Safari 分頁是基準。** 加到主畫面是加分項，不能是必要條件。
+
+## 3. 系統架構
+
+```mermaid
+flowchart LR
+  subgraph phone[iPhone]
+    S["Safari 網頁<br/>UI・簽署・裝置協定"]
+    T["Tailscale App<br/>（Network Extension）"]
+    R[remotepairingd]
+  end
+  D[("DERP")]
+  W["Wisp relay<br/>（另一個 tailnet 節點）"]
+  P["Wisp 中繼<br/>（Apple 主機白名單）"]
+  A[Apple 伺服器]
+
+  S -- "模式 A：tailscale-web 走 WebSocket" --> D --> T
+  S -- "模式 B：wss 連 relay 的 100.y" --> T
+  T <-- WireGuard --> W
+  T --> R
+  S -- "Apple API（Wisp）" --> P --> A
+  W -. "模式 B 也可代轉 Apple 流量" .-> A
+```
+
+網頁內的主要模組：
+
+| 模組 | 內容 | 可沿用的程式 |
+|---|---|---|
+| UI 與狀態 | App 清單、到期日、來源、設定、匯出匯入 | — |
+| 保險箱（vault） | 加密保存 pairing file、Apple 工作階段、憑證私鑰、relay 金鑰 | WebCrypto |
+| webtun connector（程式裡叫 `Dialer`） | 統一的 `dialTCP`，底下接各種連線後端（第 4 節） | tailscale-web、自己寫的 `wisp-proto` |
+| 裝置協定 | RPPairing 配對驗證、tunnel、RSD、AFC、installation_proxy、misagent | idevice（MIT，Rust 編成 WASM） |
+| Apple API | 登入、anisette、憑證、App ID、描述檔 | isideload（MIT，有 `wasm` feature）、SideImpactor 的 altsign.js、anisette-js |
+| 簽署器 | 串流式重簽 IPA | isideload、zsign-wasm |
+| HTTPS over Wisp | 在網頁裡做 TLS，繞過 CORS | libcurl.js 或 epoxy-tls |
+
+## 4. 連線（webtun connector）
+
+### 4.1 介面
+
+```ts
+interface WebTun {
+  dialTCP(host: string, port: number): Promise<DuplexStream>;
+  // 以下選用，後端做得到才提供
+  listDevices?(): Promise<Device[]>;          // tailnet 上的 iOS 裝置
+  probe?(spec: ProbeSpec): AsyncIterable<ProbeResult>; // 後端的通用探測，只用來加速
+  speedTest?(): Promise<{ up: number; rtt: number }>;
+  route?(): Promise<RouteInfo>;               // 走哪條路、直連還是 DERP
+}
+```
+
+L3 的細節（WireGuard、TCP/IP 堆疊）都藏在後端裡面，網頁其他部分只看到 TCP 串流。
+
+### 4.2 模式 A：Tailscale（瀏覽器內）
+
+給普通使用者，預設選這個。
+
+- 網頁用 tailscale-web 自己成為一個 tailnet 節點。瀏覽器送不了 UDP，所以資料一定經過 DERP。
+- 設定只有三項：
+  1. 控制伺服器：預設 Tailscale，也可以填 Headscale 網址。
+  2. 登入：互動登入，或貼一次 auth key。節點狀態存進 vault，下次不用重登。
+  3. 目標裝置：從 netmap 列出 iOS 節點讓使用者選，不用打 IP。
+- **網頁上沒有 DERP 欄位。** 用哪個 DERP 是控制伺服器發的 DERP 設定決定的。想加速的人可以自架 DERP，寫在文件裡就好：
+  - derper：有網域時用預設的 Let's Encrypt；沒網域時用 `--hostname=<公網 IP> --acme-ip-certs`。內網的 Pi 要用自己的網域加 DNS-01，搭配 `--certmode=manual`。
+  - 上傳方向走的是 **iPhone 的** home region（往某節點的封包會送到那個節點的 home region）。要強制走自架 DERP，得設 `OmitDefaultRegions: true`，但會影響整個 tailnet，建議另開 tailnet 或用 Headscale。
+  - 公網上的 derper 要加 `--verify-clients`。
+- 已知限制：DERP 會限速求公平。Tailscale 部落格一個跨洲例子只有約 2.2 Mbit/s。同一支 iPhone 自己連自己，流量算兩倍。
+
+### 4.3 模式 B：Wisp relay
+
+給有 VPS、Raspberry Pi、Mac，或之後在 iPhone 上跑 relay 的使用者。規格見 [wisp-relay.md](wisp-relay.md)。
+
+- relay 是另一個 tailnet 節點，自己拿 `relay名.tailnet.ts.net` 的憑證。Safari 用一般的 `wss://` 連它，經由 iPhone 上 Tailscale App 的 WireGuard，可以直連、不經 DERP。
+- relay 用自己的 tailnet IP 連 iPhone 的 tailnet IP，所以在 iPhone 看來是外部連線。
+- 網頁裡不需要跑 tailscale-web。
+- 設定方式：relay 印出 `https://<網站>/#gw=wss://...&key=...` 的連結和 QR code。`#` 後面的參數不會送到我們的伺服器；網頁讀到後存進 vault，再用 `history.replaceState` 清掉網址。
+
+### 4.4 模式 C（未來）：本機 App（LocalDevVPN-WS）
+
+iPhone 上自己的 App 當 Wisp 伺服器，完全不經中繼。
+
+- 背景要能一直跑，就得用 Network Extension：審查準則 5.4 規定 VPN App 要用 NEVPNManager，而且要組織帳號。同時也會占掉唯一的 VPN 名額。
+- https 網頁連 `ws://127.0.0.1` 會被 WebKit 當混合內容擋掉（bug 171934）。可行做法：
+  - 每台裝置一張正式憑證：`<隨機>.我們的網域` 指向 127.0.0.1，私鑰在 App 裡產生，DNS-01 由我們的 API 幫忙設 TXT。Let's Encrypt 每個註冊網域每週上限 50 張。
+  - WebTransport 加 `serverCertificateHashes`（iOS 26.4 起）：憑證最多 14 天，雜湊要從 App 交給網頁。
+- 不要發一把所有人共用的私鑰，也不要讓網頁從 `http://127.0.0.1` 開（origin 會跟著埠號變）。
+
+### 4.5 Apple API 的流量
+
+Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網頁裡自己做 TLS：
+- 模式 A：用我們的公開 Wisp 中繼（SideImpactor 的做法：Cloudflare Worker，只放行 Apple 主機的 443 埠，禁止直接 IP 和私有 IP）。另一個選項是走 tailnet 的出口節點，iPhone 自己也能當出口節點，但同一支手機上的網頁走它這條路還沒驗證。
+- 模式 B、C：relay 依設定檔的網域白名單代轉。relay 是通用工具，Apple 主機清單只放在 relay 內建的 `sideinstall` 範本裡，用編譯選項決定帶不帶；iOS 上架版不帶（[wisp-relay.md](wisp-relay.md) 第 6 節）。
+
+### 4.6 第一次設定和診斷
+
+1. 第一次打開只問一題：「你有自己的 VPS 或 Raspberry Pi 嗎？」沒有就走模式 A；有就顯示 relay 的安裝指令。
+2. 之後安裝、續簽等畫面都不提連線方式。
+3. 診斷頁顯示：走哪條路（例如「DERP 東京」或「relay pi，直連」）、量到的速度、最近一次找到的配對埠。
+
+## 5. 裝置協定
+
+### 5.1 pairing file
+
+- 主要格式是 RPPairing：`public_key`、`private_key`、`identifier`、`alt_irk`。
+- iLoader 匯出的檔案把 lockdown 和 RPPairing 合在一起，要能讀。
+- 只有 lockdown 記錄的檔案：iOS 26.4 起，lockdown 經由 VPN 或 loopback 已經不能用，要提示使用者改用 RPPairing 檔。
+- pymobiledevice3 `remote pair` 產生的檔案沒有 `identifier`，idevice 讀不了，要說明原因。
+- 要保存 host 端的 `alt_irk`。依 SideInstaller 筆記，iOS 27.2 每個 host 要固定一個 RSD handshake UUID，也要一起保存。
+
+### 5.2 連線步驟
+
+1. **找配對埠**：在網頁裡做。模式 A 沒有 relay，本來就要網頁自己做，模式 B 沿用同一套。
+   - 先試這台裝置上次找到的埠，再試 49152。埠只有在 iPhone 重開機後才會變，所以通常一次就連上，掃描很少發生。
+   - 都被拒的話，往上逐一試到 65535，跳過 lockdownd 的 62078。iOS 的 TCP 埠是從 49152 依序發的，不是隨機的；remotepairingd 比較晚綁定時會拿到下一個空埠。tailnet 上看不到 `_remotepairing._tcp` 的 mDNS 廣告。
+   - 每個埠開一條連線（模式 B 是一條 Wisp stream），連上後立刻送出 RPPairing 的第一則 handshake：回 RPPairing 的就是它；被拒（Wisp CLOSE `0x44`）就跳過；連上了但 3 秒內沒回應也跳過。
+   - 照 siboot 的參數：同時探測 32 個，連線逾時 2 秒；連續 64 個既不拒絕也沒連上就停。
+   - **速度**：siboot 從 Mac 經 Wi-Fi 實測，同時 32 個，16,382 個關閉的埠在 24 秒內全部被拒，沒有被限速。SideInstaller 在 iPhone 上找到 55021 埠，試了 5,869 個，花 9.2 秒。網頁經 relay 探測，每一輪會多一段 Safari 到 relay 的往返：relay 在同一支手機或同一個區網時幾乎沒差；在 VPS 上估計慢 1.5 倍左右（沒量過），把同時探測數加倍就能補回來。
+   - 真的不夠快，再做 relay 的通用探測 API（見 [wisp-relay.md](wisp-relay.md) 第 5 節）。
+2. **RPPairing 配對驗證**（pair-verify）：網頁是 host 端。平常只做 pair-verify；pair-setup 只在取得 pairing file 時做（第 5.4 節）。
+3. **建立 TLS-PSK tunnel**，裡面跑 userspace TCP（idevice 的 jktcp）。
+4. **RSD**：取得服務清單和埠號。
+5. **服務**：AFC（上傳到 `/PublicStaging`）、installation_proxy（安裝、列出 App）、misagent（安裝、刪除描述檔）。
+
+### 5.3 必要條件（要在 UI 上檢查並說明）
+
+- 開發者模式已開啟。
+- iPhone 連著 Wi-Fi，或開了飛航模式。只連行動數據時，iOS 會關掉 remote pairing 的監聽，每條連線都會被拒（SideInstaller 在 2026-11-26 用 iOS 27.2.1 量到）。
+- Tailscale App 沒有開 Shields Up（封鎖傳入連線），tailnet 的 ACL 也允許來源節點連 iPhone 的配對埠。
+
+### 5.4 取得 pairing file（配對）
+
+2026-11-30 決定做進網頁（「取得 pairing file」分頁）。iOS 27 的「設定 › 隱私權與安全性 › 開發者模式 › 與…配對」只列出同一個 Wi-Fi 上廣播 `_remotepairing-pairable-host._tcp` 的主機，而且是 iPhone 主動連到那台主機。Safari 送不了多播，也收不了連入的連線，所以只有這兩件事交給區網裡的一台電腦或 VM，其他都在網頁裡。
+
+- **區網小幫手**（一行指令，不需要裝 Tailscale）：
+  1. 開兩個 TCP 埠：一個給網頁連，一個給 iPhone 連。
+  2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。小幫手每 2 秒廣播一次。Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
+  3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
+- **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 relay；開發時用開發橋接。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
+- **網頁做的事**：產生 host 身分（Ed25519 金鑰、identifier、alt_irk）和配對碼，跑 pair-setup（SRP、TLV8、OPACK、金鑰交換），存成 RPPairing 檔（idevice 的格式，另外存 `peer_*` 欄位）。
+- **使用者在「設定」裡時，網頁要繼續跑**：從使用者的點擊開一個子母畫面小窗（canvas 畫面轉成 `<video>`），上面顯示配對碼和進度。
+  - 2026-11-30 在 iOS 27.2 實測（`tools/bg-test`）：開著小窗時，Safari 把網頁當成前景，使用者在「設定」待了 59 秒，計時器、Worker、WebSocket 都照常運作。什麼都不開的話，大約 1 秒就被暫停，WebSocket 也會斷。
+  - 播放 `<audio>`（無聲也行）一樣能撐住，只是主執行緒的計時器會放慢到 2 秒一次，當備案。
+  - 小窗被使用者關掉，或待在「設定」超過 1 分鐘的情況還沒測。
+- **參考**：BariStore（MIT）在 rootshell 裡做同一件事，它的配對主機、mDNS、TLV8、OPACK 和 SRP 程式可以參考。
+
+## 6. Apple 帳號與簽署
+
+- **登入**：GSA SRP 加上雙重認證。工作階段存進 vault，使用者選了 pairing file 和憑證就能直接用，不必每次重新登入。
+- **anisette**：Apple 登入時要附上的裝置證明（`X-Apple-I-MD`、`X-Apple-I-MD-M` 等標頭），只有 Apple 自己的程式算得出來。
+  - 網頁不能直接跑 Apple 的程式。M1 先向 anisette v3 伺服器取得，預設用公開的，設定裡可以改成自架的。
+  - 設定 › Anisette 有兩個選項：「anisette 伺服器」填網址；「在本機算」填 Apple 函式庫的來源（預設是 Apple 自己的 APK）和模擬器的網址（預設是本站提供的版本）。
+  - 之後可以在網頁裡用 ARM64 模擬器跑 Apple 的程式自己算，Apple 的檔案由瀏覽器直接從 Apple 下載，就完全不需要 anisette 伺服器（spike S5）。不過那是 Android 版的程式，Apple 從 2026 年 11 月下旬起不給它算的 anisette 開發者權限，所以這條路先暫停；伺服器也要用跑 Mac 或 Windows 版的（[code-architecture.md](code-architecture.md) 第 8 節）。
+  - anisette 伺服器看不到 Apple ID、密碼和 token，只看到一組隨機的裝置識別碼。
+  - 同一組 anisette 身分要一直沿用：存在 vault，跟著匯出。換了身分，Apple 會當成新裝置，又要雙重認證。
+  - 細節見 [code-architecture.md](code-architecture.md) 第 8 節。
+- **憑證**：一直沿用同一張開發憑證，私鑰放在 vault。偵測到憑證被撤銷時，要提醒「所有 App 都要重簽重傳」，並列出總大小。
+- **App ID**：免費帳號每 7 天最多 10 個。extension 也會吃額度，所以提供「移除 extension 或 Watch App」的選項。
+- **描述檔**：`downloadTeamProvisioningProfile`。
+- **簽署器**（大檔案的處理見第 8 節）：
+  - 用 `File.slice` 讀檔，不要整包讀進記憶體。
+  - 先讀 zip 的 central directory；沒改過的檔案直接沿用原本壓縮好的資料，只重新壓縮有改的檔案。
+  - Mach-O 一個一個簽：先改 header，再用串流算雜湊。不要把整個執行檔讀進記憶體。
+  - 輸出要可以重現：固定簽章時間，固定 zip 參數。Apple 開發憑證是 RSA，PKCS#1 v1.5 簽章每次結果都一樣，所以重產的檔案會完全相同，斷線可以續傳。
+  - 可選加上 Increased Memory Limit（`com.apple.developer.kernel.increased-memory-limit`）。
+
+## 7. 安裝、續簽、更新
+
+| 操作 | 傳輸量 | 做法 |
+|---|---|---|
+| 安裝 | 約一個 IPA | 簽署 → 串流寫成 .ipa → AFC 寫入 `/PublicStaging` → installation_proxy 安裝 |
+| 續簽（一般情況） | 幾十 KB | 只換描述檔：listAppIds / addAppId → downloadTeamProvisioningProfile → misagent 安裝 |
+| 續簽（完整重簽） | 約一個 IPA | 只有這三種情況才需要：憑證換了；權限對不上（例如重新註冊的 App ID 掉了 app group）；App 要更新 |
+| 更新 | 約一個 IPA | 來源有新版 → 下載 → 簽署 → 安裝 |
+
+- 上傳 .ipa，不要上傳展開的資料夾：位元組比較少，AFC 來回次數也少很多，中繼延遲高的時候差別很大。
+- 待研究：Xcode 和 ios-deploy 的增量安裝（`--app_deltas`，用 `ShadowParentKey`）只傳有改的檔案。idevice 沒有實作，協定要自己逆向。
+
+## 8. 大檔案
+
+目前所有能用的後端都要經過中繼：模式 A 經過 DERP，模式 B 經過 relay。只有模式 C 完全不經中繼。
+
+1. **只有三種操作要提醒**：安裝、更新、完整重簽。只換描述檔的續簽不用提醒。
+2. **用預估時間當門檻，不用固定大小**：
+   - 每個後端記住最近量到的速度（跟著狀態一起匯出）。沒有紀錄的話，用前幾 MB 實測。
+   - 不到 1 分鐘：不提醒。1 到 5 分鐘：顯示預估時間。超過 5 分鐘：跳出確認框，選項是「繼續」、「換後端」、「稍後」。
+3. **提醒內容**：
+   - 檔案大小、走哪個中繼、預估時間。
+   - iPhone 的流量大約是檔案的兩倍。Safari 讀不到是不是行動網路（不支援 Network Information API），只能提醒使用 Wi-Fi。
+   - 上傳時不要切出 Safari，也不要鎖屏。頁面用 Screen Wake Lock 防止自動鎖定。
+4. **續傳**：斷線後，用 AFC 查遠端已收到的檔案大小，從那裡接著寫。前提是重產的內容完全相同（見第 6 節）；不想重產的話，就先把簽好的檔案寫進 OPFS 再傳，代價是多佔一份空間。
+5. **要實測**：資料會疊好幾層 TCP（瀏覽器的 TCP、tunnel 裡的 jktcp）。延遲高的時候，內層 TCP 的視窗大小可能比中繼限速更早成為瓶頸。
+
+## 9. 狀態與儲存
+
+| 資料 | 放哪裡 |
+|---|---|
+| 設定、App 清單、到期日、來源、測速紀錄 | localStorage（只能存字串，大約 5 MB） |
+| vault（pairing file、Apple 工作階段、憑證私鑰、relay 金鑰、tailscale-web 節點狀態） | localStorage 或 IndexedDB，內容先加密 |
+| IPA | OPFS（在 Worker 裡用 `createSyncAccessHandle`），或 IndexedDB 的 Blob |
+
+- **匯出狀態**：一個 JSON，裡面包含 vault 和所有設定，但不含 IPA。每個 App 只記 bundle ID、版本、來源網址和 SHA-256；之後完整重簽時，再請使用者重新選檔或從來源下載。
+- **加密**：用 passkey 的 WebAuthn PRF，或使用者自訂的密碼（PBKDF2）。
+- **清除風險**：
+  - Safari 分頁的 script 可寫儲存空間，有 7 天的 ITP 清除規則。主畫面 App 不受這條限制，但它的儲存空間跟 Safari 分頁是分開的。
+  - 要呼叫 `navigator.storage.persist()`。
+  - 要提醒使用者定期匯出狀態。
+- Safari 17 起，每個 origin 的配額大約是磁碟空間的 60%。
+
+## 10. 到期提醒
+
+- 網頁內的倒數。
+- 下載 `.ics`，附 VALARM 提醒。
+- 捷徑：`shortcuts://run-shortcut?name=…&input=text&text=<日期>`，寫進「提醒事項」。
+- Web Push 只有加到主畫面的 App 能用，而且需要伺服器；Safari 沒有 Notification Triggers。
+- Badging API 也只有主畫面 App 能用。
+- 半自動續簽：使用者在捷徑設定個人自動化，定時打開 `https://<網站>/#refresh-all`。
+
+## 11. 來源與更新
+
+- 支援 AltStore / SideStore 的 source JSON 格式。
+- CORS 實測：apps.altstore.io、SideStore 的 source、raw.githubusercontent.com 都可以直接讀。
+- GitHub Releases 的 IPA 下載沒有 CORS：要嘛走中繼，要嘛請使用者先下載到「檔案」再選檔。
+
+## 12. 授權與可沿用的程式
+
+| 專案 | 授權 | 用途 |
+|---|---|---|
+| SideImpactor | MIT | webmuxd、zsign-wasm、libcurl-wasm、Cloudflare Worker 版 Wisp 中繼、anisette-js、altsign.js |
+| isideload | MIT | Apple API 和簽署（有 `wasm` feature） |
+| idevice | MIT | 裝置協定 |
+| tailscale-rs | BSD-3 | relay 的控制協定、DERP、WireGuard |
+| SideStore、SideStep | AGPL-3.0 | 只參考。沿用它們的程式碼，整個專案就要改成 AGPL |
+
+## 13. 網域
+
+- 名稱已定：Sideinstall Web（2026-11-30）。注意已經有一個叫 SideInstaller 的側載工具（FrizzleM/SideInstaller），說明文字裡要講清楚兩者無關。
+
+- 規則：不含「pair」，續費每年 20 美元以內，開自動續費、預付多年、註冊商帳號開 2FA 和網域鎖。中繼放子網域。
+- 避開 sidepair（已有人用）、商標名稱，以及 .zip、.mov、.top、.xyz、.icu、.click、.win 這些常被濫用的頂級網域。
+- 候選（Porkbun 的續費價）：sideload.page（可能是溢價網域）、sideship.app / .dev、ipahop.app / .dev / .com、sidehop.app / .dev、weeklysign.app / .dev / .com、resign.ing。.app 每年 14.93 美元，.dev 12.87，.com 11.81，.page 和 .ing 10.81。
+- 還沒註冊。

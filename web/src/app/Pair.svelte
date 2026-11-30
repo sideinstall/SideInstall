@@ -1,0 +1,359 @@
+<script lang="ts">
+  // Get a pairing file: docs/architecture.md section 5.4. A LAN helper
+  // (public/pair-helper.py) sends the mDNS announcement and passes the
+  // iPhone's connection through; the engine does the pairing itself.
+  import { engine, EngineCallError } from "../engine-client";
+  import type { PairResult, PairingEvent } from "../engine-client/protocol";
+  import { t, type I18nKey } from "../lib/i18n";
+  import { PipBoard } from "../lib/pip";
+  import { pairingStore } from "../state/pairing.svelte";
+
+  const HOST_NAME = "Sideinstall Web";
+  const HELPER_PORT = 50891;
+  const DEVICE_PORT = 50890;
+
+  type Stage = "idle" | "connecting" | "advertising" | "device" | "code" | "paired" | "failed";
+
+  const isIpv4 = (s: string) => /^(\d{1,3}\.){3}\d{1,3}$/.test(s);
+  // Only non-secret fields are remembered.
+  const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as { helperHost?: string; bridgeUrl?: string };
+
+  let helperHost = $state(saved.helperHost ?? (isIpv4(location.hostname) ? location.hostname : ""));
+  let bridgeUrl = $state(saved.bridgeUrl ?? `ws://${location.hostname}:8787/tcp`);
+  let stage = $state<Stage>("idle");
+  let code = $state("");
+  let deviceIp = $state("");
+  let failure = $state<string | null>(null);
+  let result = $state<PairResult | null>(null);
+  let pipUnavailable = $state(false);
+  let copied = $state(false);
+  let video = $state<HTMLVideoElement>();
+  let board: PipBoard | undefined;
+
+  const command = `curl -fsSL ${location.origin}${import.meta.env.BASE_URL}pair-helper.py | python3 -`;
+  const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
+  const canStart = $derived(!running && isIpv4(helperHost.trim()) && bridgeUrl.trim() !== "");
+
+  $effect(() => {
+    localStorage.setItem("siw.pair", JSON.stringify({ helperHost, bridgeUrl }));
+  });
+
+  $effect(() => {
+    if (!video) return;
+    board = new PipBoard(video);
+    board.show({ title: t("pip.ready") });
+    return () => board?.exit();
+  });
+
+  $effect(() => engine.onPairing(onEvent));
+
+  function onEvent(event: PairingEvent) {
+    switch (event.stage) {
+      case "advertising":
+        stage = "advertising";
+        board?.show({
+          title: t("pip.advertising.title"),
+          big: t("pip.advertising.big"),
+          small: t("pip.advertising.small", { name: HOST_NAME }),
+        });
+        break;
+      case "device_connected":
+        stage = "device";
+        deviceIp = event.deviceIp;
+        board?.show({ title: t("pip.device.title"), big: t("pip.device.big"), small: t("pip.device.small") });
+        break;
+      case "code":
+        stage = "code";
+        code = `${event.code.slice(0, 3)} ${event.code.slice(3)}`;
+        board?.show({ title: t("pip.code.title"), big: code, small: t("pip.code.small") });
+        break;
+      case "paired":
+        board?.show({ title: t("pip.paired.title"), big: t("pip.paired.big") });
+        break;
+    }
+  }
+
+  // Straight from the tap: Safari opens the PiP window only during the gesture.
+  function start() {
+    failure = null;
+    result = null;
+    code = "";
+    deviceIp = "";
+    pipUnavailable = !(board?.enter() ?? false);
+    board?.show({ title: t("pip.connecting") });
+    stage = "connecting";
+    void run();
+  }
+
+  async function run() {
+    try {
+      const r = await engine.call("pairViaHelper", {
+        bridgeUrl: bridgeUrl.trim(),
+        helperHost: helperHost.trim(),
+        helperPort: HELPER_PORT,
+        devicePort: DEVICE_PORT,
+        hostName: HOST_NAME,
+      });
+      result = r;
+      stage = "paired";
+      const bytes = Uint8Array.from(atob(r.pairingFile), (c) => c.charCodeAt(0));
+      pairingStore.current = {
+        bytes,
+        fileName: fileNameFor(r),
+        deviceIp: r.deviceIp,
+        deviceName: r.device.name,
+        bridgeUrl: bridgeUrl.trim(),
+      };
+    } catch (e) {
+      const err = e instanceof EngineCallError ? e : new EngineCallError({ message: String(e) });
+      stage = "failed";
+      failure = describe(err);
+      board?.show({ title: t("pip.failed.title"), small: t("pip.failed.small") });
+    }
+    // Leave the window up a moment so the user sees how it ended.
+    setTimeout(() => board?.exit(), 5000);
+  }
+
+  function describe(err: EngineCallError): string {
+    const known = [
+      "refused", "blocked", "timeout", "unreachable", "not_helper", "connection_lost",
+      "wrong_code", "rejected", "not_ipv4",
+    ];
+    if (err.code === "helper_error") return t("pair.err.helper_error", { message: err.message });
+    if (err.code && known.includes(err.code)) return t(`pair.err.${err.code}` as I18nKey);
+    return t("pair.err.other", { step: err.step ?? "?", message: err.message });
+  }
+
+  function fileNameFor(r: PairResult): string {
+    const name = r.device.name.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "iPhone";
+    return `${name}-rppairing.plist`;
+  }
+
+  function download() {
+    const made = pairingStore.current;
+    if (!made) return;
+    const url = URL.createObjectURL(new Blob([made.bytes as BlobPart], { type: "application/x-plist" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = made.fileName;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+
+  async function copyCommand(ev: Event) {
+    // The clipboard API needs a secure context; the dev site on a LAN
+    // address isn't one, so fall back to selecting the text.
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      const field = (ev.currentTarget as HTMLElement).parentElement?.querySelector("input");
+      field?.select();
+      document.execCommand("copy");
+    }
+    copied = true;
+    setTimeout(() => (copied = false), 2000);
+  }
+
+  const stageText = $derived.by(() => {
+    switch (stage) {
+      case "connecting":
+        return t("pair.stage.connecting");
+      case "advertising":
+        return t("pair.stage.advertising", { name: HOST_NAME });
+      case "device":
+        return t("pair.stage.device", { ip: deviceIp });
+      case "code":
+        return t("pair.stage.code");
+      default:
+        return "";
+    }
+  });
+</script>
+
+<div class="pair">
+  <p class="muted intro">{t("pair.intro")}</p>
+
+  <section class="card step">
+    <h2>{t("pair.step1")}</h2>
+    <div class="command">
+      <input class="mono" type="text" readonly value={command} aria-label={t("pair.step1")} />
+      <button class="button secondary small" type="button" onclick={copyCommand}>
+        {copied ? t("pair.copied") : t("pair.copy")}
+      </button>
+    </div>
+    <small class="muted">{t("pair.step1Hint")}</small>
+  </section>
+
+  <section class="card step">
+    <h2>{t("pair.step2")}</h2>
+    <label>
+      <span>{t("pair.helperHost")}</span>
+      <input
+        type="text"
+        bind:value={helperHost}
+        inputmode="decimal"
+        placeholder="192.168.1.23"
+        autocomplete="off"
+        spellcheck="false"
+        disabled={running}
+      />
+      <small class="muted">{t("pair.helperHint")}</small>
+    </label>
+    <label>
+      <span>{t("pair.bridge")}</span>
+      <input type="url" bind:value={bridgeUrl} autocomplete="off" spellcheck="false" disabled={running} />
+      <small class="muted">{t("pair.bridgeHint")}</small>
+    </label>
+  </section>
+
+  <section class="card step">
+    <h2>{t("pair.step3")}</h2>
+    <p class="muted">{t("pair.step3Hint")}</p>
+    <p class="muted">{t("pair.devMode")}</p>
+    <button class="button" type="button" disabled={!canStart} onclick={start}>
+      {stage === "failed" ? t("pair.retry") : t("pair.start")}
+    </button>
+
+    {#if running}
+      <div class="status" aria-live="polite">
+        <p>{stageText}</p>
+        {#if stage === "code"}
+          <p class="code mono">{code}</p>
+        {/if}
+      </div>
+    {/if}
+    {#if pipUnavailable && running}
+      <p class="warn">{t("pair.noPip")}</p>
+    {/if}
+    {#if failure}
+      <p class="bad" aria-live="polite">{failure}</p>
+    {/if}
+  </section>
+
+  {#if result}
+    <section class="card step" aria-live="polite">
+      <h2 class="ok">{t("pair.result", { name: result.device.name, model: result.device.model })}</h2>
+      <p class="muted">{t("pair.resultIp", { ip: result.deviceIp })}</p>
+      <div class="actions">
+        <button class="button" type="button" onclick={download}>{t("pair.download")}</button>
+        <a class="button secondary" href="#/lab">{t("pair.testIt")}</a>
+      </div>
+      <small class="muted">{t("pair.downloadHint")}</small>
+    </section>
+  {/if}
+
+  <section class="card step">
+    <h2>{t("pair.preview")}</h2>
+    <!-- The PiP window's picture; it must stay in the page while the window is up. -->
+    <video bind:this={video} class="preview" muted playsinline autoplay></video>
+  </section>
+</div>
+
+<style>
+  .pair {
+    display: grid;
+    gap: 16px;
+    max-width: var(--content-max);
+  }
+
+  .intro {
+    margin: 0 4px;
+  }
+
+  .step {
+    display: grid;
+    gap: 12px;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 1.05rem;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  label {
+    display: grid;
+    gap: 6px;
+  }
+
+  label > span {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  input[type="text"],
+  input[type="url"] {
+    width: 100%;
+    min-height: var(--tap);
+    padding: 0 12px;
+    border: 1px solid var(--separator);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+
+  .command {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .mono {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 0.85rem;
+  }
+
+  small {
+    font-size: 0.82rem;
+  }
+
+  .button.small {
+    min-height: var(--tap);
+    padding: 0 14px;
+  }
+
+  .status {
+    display: grid;
+    gap: 8px;
+  }
+
+  .code {
+    font-size: 2.4rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .actions a.button {
+    text-decoration: none;
+  }
+
+  .preview {
+    display: block;
+    width: 100%;
+    max-width: 420px;
+    aspect-ratio: 16 / 9;
+    border-radius: 10px;
+    background: #000;
+  }
+
+  .ok {
+    color: var(--success);
+  }
+
+  .bad {
+    color: var(--danger);
+  }
+
+  .warn {
+    color: var(--warning);
+  }
+</style>

@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/siw-net", "crates/siw-engine", "relay/relay-config"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+idevice = { version = "0.1.68", default-features = false }
+tokio = { version = "1", default-features = false, features = ["io-util", "sync"] }
+futures = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+tracing = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

@@ -1,0 +1,33 @@
+[package]
+name = "siw-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+siw-net = { path = "../siw-net" }
+idevice = { workspace = true, features = [
+  "wasm", "remote_pairing", "rsd", "xpc", "tunnel_tcp_stack",
+  "afc", "installation_proxy", "misagent",
+] }
+tokio = { workspace = true, features = ["time"] }
+futures = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
+serde_json = "1"
+base64 = "0.22"
+plist = "1.8"
+console_error_panic_hook = "0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasmtimer = { version = "0.4", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+# examples/fake_iphone.rs only
+tokio = { workspace = true, features = ["net", "rt", "macros", "io-util", "io-std", "time"] }

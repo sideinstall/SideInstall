@@ -1,0 +1,15 @@
+{
+  "name": "sideinstall-web",
+  "private": true,
+  "workspaces": [
+    "web",
+    "tools/dev-bridge"
+  ],
+  "scripts": {
+    "build:engine": "sh scripts/build-engine.sh",
+    "dev": "npm run build:engine && npm --workspace web run dev",
+    "build": "npm run build:engine && npm --workspace web run build",
+    "check": "npm --workspace web run check",
+    "bridge": "npm --workspace tools/dev-bridge start --"
+  }
+}

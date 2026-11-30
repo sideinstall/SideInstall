@@ -1,0 +1,20 @@
+# Build output
+/target/
+node_modules/
+dist/
+/web/src/engine-pkg/
+
+# Secrets: never commit pairing files, Apple sessions, or test account data
+*.mobiledevicepairing
+pairingFile.plist
+*pairing*.plist
+/secrets/
+.env
+.env.*
+
+# Test logs
+/tools/bg-test/results.jsonl
+
+# OS / editor
+.DS_Store
+*.swp

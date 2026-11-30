@@ -1,0 +1,135 @@
+/*
+ * Layout rules (docs/code-architecture.md, "UI 版面"):
+ * - compact  (< 768px): iPhone, iPad Split View / Slide Over. Bottom tab bar.
+ * - regular  (>= 768px): iPad full screen and wider splits, desktop. Sidebar.
+ * - wide     (>= 1100px): content splits into two columns where useful.
+ * Touch targets are at least 44px; text inputs use >= 16px so iOS doesn't zoom.
+ */
+
+:root {
+  --bg: #f2f2f7;
+  --card: #ffffff;
+  --text: #1c1c1e;
+  --text-2: #6e6e73;
+  --separator: rgba(60, 60, 67, 0.2);
+  --accent: #007aff;
+  --accent-text: #ffffff;
+  --danger: #d70015;
+  --success: #248a3d;
+  --warning: #a05a00;
+  --sidebar: #e9e9ee;
+  --segment-track: #e3e3e8;
+  --segment-thumb: #ffffff;
+  --radius: 12px;
+  --tap: 44px;
+  --sidebar-width: 260px;
+  --content-max: 760px;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --card: #1c1c1e;
+    --text: #f5f5f7;
+    --text-2: #98989f;
+    --separator: rgba(84, 84, 88, 0.6);
+    --accent: #0a84ff;
+    --danger: #ff453a;
+    --success: #30d158;
+    --warning: #ffb340;
+    --sidebar: #161618;
+    --segment-track: #2c2c2e;
+    --segment-thumb: #636366;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+  font-size: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* On touch devices follow the iOS text size setting (Dynamic Type). */
+@supports (font: -apple-system-body) {
+  @media (pointer: coarse) {
+    html {
+      font: -apple-system-body;
+    }
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+  -webkit-tap-highlight-color: transparent;
+}
+
+a {
+  color: var(--accent);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input[type="text"],
+input[type="url"],
+input[type="number"],
+select,
+textarea {
+  font-size: max(16px, 1rem);
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.card {
+  background: var(--card);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+
+.muted {
+  color: var(--text-2);
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--tap);
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.button.secondary {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

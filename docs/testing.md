@@ -1,0 +1,139 @@
+# 測試計畫
+
+## 1. 開發環境
+
+| 項目 | 需求 |
+|---|---|
+| 系統 | macOS。只改網頁和 Rust 的話 Linux 也可以，但 iOS 模擬器和 Safari 要在 Mac 上 |
+| Rust | 用 rustup 裝，加上 `wasm32-unknown-unknown` target；`wasm-bindgen-cli` 的版本要跟 `Cargo.lock` 裡的 wasm-bindgen 一樣（目前 0.2.130） |
+| Node | 20.19 以上（Vite 7 的要求），開發時用 24 和 npm 11 |
+| Python | 3，跑區網配對小幫手用 |
+| 選用 | Xcode 和 iOS 模擬器、`idevice_id` |
+
+- Homebrew 的 rustc 可能會壞（Homebrew 升級 LLVM 之後找不到符號）。`scripts/build-engine.sh` 會優先用 `~/.cargo/bin` 裡 rustup 的工具鏈。
+
+## 2. 模擬器
+
+- 用一台專用的模擬器，例如：
+
+  ```bash
+  xcrun simctl create "Sideinstall Web" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro com.apple.CoreSimulator.SimRuntime.iOS-27-2
+  ```
+
+- 大的測試 IPA 從 Mac 的 Safari 測，不要拖進模擬器：那會複製一份到系統碟。
+- 模擬器測不了配對和真機連線，那些要用真 iPhone（第 10 節）。
+- 虛擬 iPhone（vphone）能不能當測試目標還沒確認：它的網路能不能從 Mac 連到、檢查 App 簽章的行為和真機一不一樣、能不能裝 App Store 的 Tailscale。
+
+## 3. 哪些部分在哪裡測
+
+| 部分 | Mac 的 Safari | 模擬器的 Safari | 真機 |
+|---|---|---|---|
+| UI、狀態匯出匯入、vault、source、`.ics` | ✅ | ✅（iOS 版的 WebKit，也能加到主畫面） | 最後確認一次 |
+| Apple 登入、anisette、憑證、App ID、描述檔 | ✅ | ✅ | — |
+| IPA 簽署 | ✅（輸出用 `codesign --verify` 或 rcodesign 檢查） | ✅ | — |
+| Safari 的 7 天清除、儲存配額 | 部分 | 部分（模擬器用的是 Mac 的磁碟） | ✅ |
+| 大 IPA 的記憶體上限 | ❌ | ❌ | ✅ |
+| RPPairing、tunnel、RSD、AFC、安裝、misagent | 用開發橋接接真機（第 4 節） | 用開發橋接接真機 | ✅ |
+| tailscale-web 經 DERP | ✅ 連真機的 100.x | ✅ | ✅ |
+| 同一支手機自己連自己（模式 A、B） | ❌ | ❌ | ✅ 只能真機 |
+| Wisp relay（模式 B） | relay 跑在 Mac 上，連真機 | 同左 | relay 跑在 iPhone 上要真機 |
+
+## 4. 開發用的本機橋接後端
+
+webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽器直接操作真 iPhone，大部分裝置協定的測試不用拿著手機：
+
+1. Mac 上跑一個只綁 localhost 的 Wisp 伺服器，放行 iPhone 的 Wi-Fi IP 和 Apple 主機。M0 先用現成的 wisp-js 或 wisp-server-python，之後換成 relay 的開發模式。這樣開發時走的就是模式 B 同一套 Wisp 程式。
+2. 網頁從 `http://localhost` 開。這樣連 `ws://localhost` 不算混合內容，不會被擋。模擬器的 localhost 就是 Mac 的 localhost，所以模擬器裡的 Safari 也能用。
+3. 整個流程（配對驗證 → tunnel → 上傳 → 安裝 → 續簽）都先在這條路上跑通，再換成 tailscale-web 或 relay。
+4. 這個後端只在 `localhost` 上啟用，正式網站要拿掉。
+
+## 5. 測試用的 pairing file
+
+- 用網頁自己產生（第 10 節）：iPhone 不用插線。
+- 或者 iPhone 插 USB，用 idevice_pair 的「Remote pairing → Create → Save to file…」產生 `pairingFile.plist`。
+- 不要用 pymobiledevice3 `remote pair` 的輸出，它缺 `identifier`。
+- pairing file 是機密，不要放進 git，用 `.gitignore` 排除。
+
+## 6. 測試用的 Apple ID
+
+- 一定要另開一個 Apple ID 專門測試。開發時會一直撤銷、重簽憑證，也會很快用完每 7 天 10 個 App ID 的額度。用自己平常的帳號，正在用的 SideStore 會跟著壞掉。
+- 帳號由你自己建立。帳號資料不要寫進專案檔案。
+
+## 7. 在 iPhone 上除錯
+
+- iPhone 的「設定 › Safari › 進階」打開「網頁檢閱器」。
+- 從 Mac Safari 的「開發」選單檢查 iPhone 上的網頁，加到主畫面的 App 也可以。
+
+## 8. CI 不需要裝置
+
+- siboot 和 SideInstaller 的 rust-core 有假裝置（`fake_iphone.rs`、假的 RPPairing listener），可以拿來跑協定的單元測試。
+- 簽署器用固定的 IPA 和固定的簽章時間做 golden test，檢查輸出每個位元組都一樣（續傳要靠這一點）。
+- relay 的 sans-IO 核心用錄下來的封包重播測試。
+
+## 9. 跑 S1（連線測試）
+
+1. 建置：
+
+   ```bash
+   npm install
+   ```
+
+   ```bash
+   npm run build:engine
+   ```
+
+2. 在 Mac 上啟動開發橋接，只放行 iPhone 的 Wi-Fi IP（iPhone 的「設定 › Wi-Fi › (i)」裡看得到）：
+
+   ```bash
+   npm run bridge -- --allow 192.168.1.23
+   ```
+
+3. 啟動網頁：
+
+   ```bash
+   npm --workspace web run dev
+   ```
+
+4. 用 Mac 的 Safari 打開 `http://127.0.0.1:5173/#/lab`，填 iPhone 的 IP、配對埠（先試 49152），選 pairing file，按「連線」。
+5. 成功的話，會列出 tunnel 的位址和 RSD 服務清單。失敗的話，會顯示卡在哪一步（`dial_pairing`、`handshake`、`pair_verify`、`create_listener`、`dial_tunnel`、`tunnel`、`rsd_connect`、`rsd_handshake`）。
+
+條件：iPhone 開著開發者模式、連著同一個 Wi-Fi、螢幕解鎖。沒有真 pairing file 時，可以按「改用假的測試檔」只測連線和錯誤處理。
+
+本機的錯誤處理可以這樣測（`.claude/launch.json` 裡有現成的設定）：
+- 橋接只放行 `127.0.0.1`，配對埠填一個關著的埠，例如 49999 → 應該顯示 `dial_pairing：refused`。
+- 跑 `node tools/dev-bridge/silent-server.mjs 50001`，配對埠填 50001 → 大約 10 秒後應該顯示 `handshake：no answer within 10 s`。
+- IP 填一個沒放行的位址 → 應該顯示 `dial_pairing：blocked`。
+
+## 10. 取得 pairing file（在網頁裡配對）
+
+在 iPhone 的 Safari 上跑「裝置」頁的配對，這台 Mac 同時當區網小幫手和開發橋接。iPhone 和 Mac 要連同一個 Wi-Fi。
+
+1. 建置 engine（同第 9 節）。
+2. 在 Mac 上開三個程式（`.claude/launch.json` 裡有 `pair-helper`、`bridge-lan`、`web-lan`）：
+
+   ```bash
+   python3 web/public/pair-helper.py
+   ```
+
+   ```bash
+   npm run bridge -- --lan --allow-subnet
+   ```
+
+   ```bash
+   npm --workspace web run dev -- --host 0.0.0.0
+   ```
+
+   - 小幫手開 50890（給 iPhone）和 50891（給網頁）兩個埠，啟動時會印出 Mac 的 IP。
+   - `--lan` 讓橋接也聽區網，只接受從這台 Mac 的位址載入的網頁；`--allow-subnet` 放行 Mac 所在網段的位址（小幫手和 iPhone）。
+3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/devices`。小幫手的 IP 和橋接位址會自動帶入。
+4. 按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
+5. 回到 Safari：下載 pairing file，或按「用它測試連線（S1）」直接跑第 9 節的測試（檔案、iPhone 的 IP 和橋接位址都會帶過去）。
+
+沒有 iPhone 時，可以用假 iPhone 測前半段：
+
+```bash
+cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
+```
+
+它扮演 iPhone 那一方，跑 idevice 的 pair-setup，配對碼從標準輸入讀。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁那邊會拒絕。廣播可以用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 確認。
+

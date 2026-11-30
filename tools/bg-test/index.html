@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Safari 背景執行測試</title>
+<style>
+  :root {
+    --bg: #f2f2f7; --card: #fff; --text: #1c1c1e; --muted: #6c6c70; --accent: #007aff;
+    --ok: #1f7a35; --bad: #c62828; --line: #d1d1d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #000; --card: #1c1c1e; --text: #f2f2f7; --muted: #98989f; --accent: #0a84ff;
+      --ok: #30d158; --bad: #ff6961; --line: #38383a; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+    font: 17px/1.5 -apple-system, BlinkMacSystemFont, "PingFang TC", sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  main { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 8px 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .card { background: var(--card); border-radius: 12px; padding: 16px; margin: 16px 0; }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  button {
+    display: block; width: 100%; min-height: 48px; margin: 10px 0 0; padding: 10px 14px;
+    border: 0; border-radius: 10px; font: inherit; font-weight: 600; text-align: left;
+    background: var(--accent); color: #fff;
+  }
+  button.secondary { background: var(--line); color: var(--text); }
+  button:disabled { opacity: 0.4; }
+  button small { display: block; font-weight: 400; font-size: 14px; opacity: 0.85; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .verdict { font-weight: 700; font-size: 18px; margin-bottom: 8px; }
+  .ok { color: var(--ok); }
+  .bad { color: var(--bad); }
+  .result { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+  .result:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+  video.pip { display: block; width: 100%; aspect-ratio: 16 / 9; margin-top: 12px; border-radius: 10px; background: #000; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Safari 背景執行測試</h1>
+  <p class="muted">測 Safari 切到背景（你在「設定」裡）時，網頁還會不會繼續跑、WebSocket 會不會斷。結果會自動傳回 Mac。</p>
+
+  <section class="card">
+    <h2>步驟</h2>
+    <ol>
+      <li>點下面其中一個「開始」。</li>
+      <li>從螢幕底部往上滑回主畫面，打開「設定」，停留 <b>60–90 秒</b>。可以點進「隱私權與安全性 › 開發者模式」，模擬配對時的操作。</li>
+      <li>切回 Safari，點「結束並上傳」。</li>
+    </ol>
+    <p class="muted" style="margin-top:12px">建議順序：先 A，再 B（對照組）。A 沒撐住的話再試 C。A 完全沒有聲音；C 會有很小的嗡嗡聲。</p>
+  </section>
+
+  <section class="card" id="start">
+    <button data-mode="silent">開始 A：播無聲音訊<small>&lt;audio&gt; 播放一段全是 0 的音檔，循環播放</small></button>
+    <button data-mode="none" class="secondary">開始 B：不播音訊（對照）<small>只跑計時器和 WebSocket</small></button>
+    <button data-mode="tone" class="secondary">開始 C：播很小聲的聲音<small>440 Hz、音量約 3%</small></button>
+    <button data-mode="pip">開始 D：小窗播放＋無聲音訊<small>小窗顯示假的配對碼和計數；在「設定」裡看它有沒有一直跳</small></button>
+    <button data-mode="pip-only" class="secondary">開始 E：只有小窗，不播音訊<small>看小窗本身能不能讓網頁繼續跑</small></button>
+  </section>
+
+  <section class="card">
+    <h2>D、E 的小窗畫面</h2>
+    <video id="pipv" class="pip" muted playsinline autoplay></video>
+  </section>
+
+  <section class="card" id="run" hidden>
+    <h2 id="run-title">測試中</h2>
+    <dl>
+      <dt>已經過</dt><dd id="s-elapsed">0 秒</dd>
+      <dt>切到背景</dt><dd id="s-hidden">0 次</dd>
+      <dt>主執行緒</dt><dd id="s-main">0</dd>
+      <dt>Worker</dt><dd id="s-worker">0</dd>
+      <dt>WebSocket</dt><dd id="s-ws">連線中</dd>
+      <dt>音訊</dt><dd id="s-audio">—</dd>
+      <dt>小窗</dt><dd id="s-pip">—</dd>
+    </dl>
+    <button id="stop">結束並上傳</button>
+  </section>
+
+  <section class="card" id="results" hidden>
+    <h2>結果</h2>
+    <div id="result-list"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const HISTORY_KEY = "bgtest.results";
+let trial = null;
+
+function post(path, body) {
+  return fetch(path, {
+    method: "POST", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+}
+
+function ev(kind, data = {}) {
+  if (!trial) return;
+  const e = { t: Date.now(), kind, ...data };
+  trial.events.push(e);
+  post("/event", { trial: trial.id, mode: trial.mode, ...e }).catch(() => {});
+}
+
+document.addEventListener("visibilitychange", () => ev("visibility", { state: document.visibilityState }));
+for (const name of ["pagehide", "pageshow", "freeze", "resume", "focus", "blur"]) {
+  window.addEventListener(name, (e) => ev(name, name === "pageshow" ? { persisted: e.persisted } : {}));
+}
+
+// D and E: a canvas redrawn on every Worker tick, shown through a <video>
+// that can go into Picture in Picture. It shows a fake pairing code and a
+// counter, as a pairing page would while the user is in Settings: if the
+// counter in the small window keeps moving, the page is running.
+const PIP_MODES = ["pip", "pip-only"];
+const canvas = document.createElement("canvas");
+canvas.width = 640;
+canvas.height = 360;
+const ctx = canvas.getContext("2d");
+const pipVideo = $("pipv");
+
+function draw() {
+  const t = trial;
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  if (!t || !PIP_MODES.includes(t.mode)) {
+    ctx.font = "600 40px -apple-system, sans-serif";
+    ctx.fillText("等待開始 D 或 E", 320, 195);
+    return;
+  }
+  const secs = Math.round((Date.now() - t.startedAt) / 1000);
+  ctx.font = "600 32px -apple-system, sans-serif";
+  ctx.fillText("配對碼（假的）", 320, 75);
+  ctx.font = "700 120px ui-monospace, Menlo, monospace";
+  ctx.fillText(t.code.slice(0, 3) + " " + t.code.slice(3), 320, 215);
+  ctx.font = "500 34px -apple-system, sans-serif";
+  ctx.fillText(`已經過 ${secs} 秒・第 ${t.workerTicks.length} 次`, 320, 305);
+}
+
+draw();
+try {
+  pipVideo.srcObject = canvas.captureStream();
+  pipVideo.play().catch(() => {});
+} catch (e) {
+  pipVideo.replaceWith(Object.assign(document.createElement("p"), { textContent: "這個瀏覽器不能把 canvas 變成影片：" + e }));
+}
+
+function pipState(text) {
+  const el = $("s-pip");
+  if (el) el.textContent = text;
+}
+pipVideo.addEventListener("enterpictureinpicture", () => { ev("pip", { type: "enter" }); pipState("小窗中"); });
+pipVideo.addEventListener("leavepictureinpicture", () => { ev("pip", { type: "leave" }); pipState("已離開小窗"); });
+pipVideo.addEventListener("webkitpresentationmodechanged", () => {
+  ev("pip", { type: "mode-" + pipVideo.webkitPresentationMode });
+  pipState(pipVideo.webkitPresentationMode === "picture-in-picture" ? "小窗中" : pipVideo.webkitPresentationMode);
+});
+pipVideo.addEventListener("pause", () => { if (trial) ev("pip", { type: "video-pause" }); });
+
+/** Must run inside the tap, before any await, or Safari refuses. */
+function enterPip() {
+  const v = pipVideo;
+  v.play().catch(() => {});
+  try {
+    if (typeof v.webkitSupportsPresentationMode === "function" && v.webkitSupportsPresentationMode("picture-in-picture")) {
+      v.webkitSetPresentationMode("picture-in-picture");
+      ev("pip", { type: "requested", via: "webkit" });
+    } else if (typeof v.requestPictureInPicture === "function") {
+      ev("pip", { type: "requested", via: "standard" });
+      v.requestPictureInPicture().catch((e) => { ev("pip", { type: "failed", message: String(e) }); pipState("失敗：" + e); });
+    } else {
+      ev("pip", { type: "unsupported" });
+      pipState("不支援");
+    }
+  } catch (e) {
+    ev("pip", { type: "failed", message: String(e) });
+    pipState("失敗：" + e);
+  }
+}
+
+function exitPip() {
+  try {
+    if (document.pictureInPictureElement) document.exitPictureInPicture();
+    else if (pipVideo.webkitPresentationMode === "picture-in-picture") pipVideo.webkitSetPresentationMode("inline");
+  } catch {}
+}
+
+async function start(mode) {
+  const id = new Date().toISOString().slice(11, 19).replace(/:/g, "") + "-" + Math.random().toString(36).slice(2, 6);
+  trial = {
+    id, mode, ua: navigator.userAgent, startedAt: Date.now(),
+    code: String(Math.floor(Math.random() * 1e6)).padStart(6, "0"),
+    events: [], mainTicks: [], workerTicks: [], wsPings: [], beacons: [],
+  };
+  const t = trial;
+
+  if (PIP_MODES.includes(mode)) {
+    draw();
+    enterPip();
+  } else {
+    pipState("不用");
+  }
+
+  // Audio inside the tap too: Safari plays media only from a user gesture.
+  if (mode === "silent" || mode === "tone" || mode === "pip") {
+    const a = new Audio(mode === "tone" ? "/tone.wav" : "/silence.wav");
+    a.loop = true;
+    a.preload = "auto";
+    for (const name of ["play", "playing", "pause", "ended", "stalled", "suspend", "waiting", "error"]) {
+      a.addEventListener(name, () => {
+        ev("audio", { type: name, error: a.error ? a.error.code : undefined });
+        $("s-audio").textContent = name;
+      });
+    }
+    t.audio = a;
+    try {
+      await a.play();
+    } catch (e) {
+      ev("audio", { type: "play-rejected", message: String(e) });
+      $("s-audio").textContent = "無法播放：" + e;
+    }
+    if ("mediaSession" in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({ title: "背景執行測試", artist: "Sideinstall Web" });
+    }
+  }
+
+  ev("start", { mode });
+
+  t.mainTimer = setInterval(() => {
+    t.mainTicks.push(Date.now());
+    render();
+  }, 1000);
+
+  const src = "setInterval(() => postMessage(Date.now()), 1000);";
+  t.worker = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+  t.worker.onmessage = (e) => {
+    t.workerTicks.push({ w: e.data, m: Date.now() });
+    if (PIP_MODES.includes(t.mode)) draw();
+  };
+
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  t.ws = ws;
+  t.wsState = "連線中";
+  ws.onopen = () => {
+    t.wsState = "已連線";
+    ws.send(JSON.stringify({ type: "hello", trial: id, mode, ua: navigator.userAgent }));
+    ev("ws-open");
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type !== "ping") return;
+    t.wsPings.push({ seq: m.seq, serverT: m.t, m: Date.now() });
+    ws.send(JSON.stringify({ type: "pong", seq: m.seq, clientT: Date.now(), visibility: document.visibilityState }));
+  };
+  ws.onclose = (e) => {
+    t.wsState = `已斷線（${e.code}）`;
+    ev("ws-close", { code: e.code, reason: e.reason, wasClean: e.wasClean });
+  };
+  ws.onerror = () => ev("ws-error");
+
+  t.beaconTimer = setInterval(() => {
+    const b = { sent: Date.now() };
+    t.beacons.push(b);
+    post("/beacon", { trial: id, n: t.beacons.length, clientT: b.sent, visibility: document.visibilityState })
+      .then(() => { b.done = Date.now(); }, (e) => { b.failed = String(e); });
+  }, 5000);
+
+  $("start").hidden = true;
+  $("run").hidden = false;
+  $("run-title").textContent = "測試中：" + label(mode);
+  render();
+}
+
+function label(mode) {
+  return {
+    silent: "A 無聲音訊", none: "B 不播音訊", tone: "C 小聲音訊",
+    pip: "D 小窗＋無聲音訊", "pip-only": "E 只有小窗",
+  }[mode];
+}
+
+function render() {
+  const t = trial;
+  if (!t) return;
+  $("s-elapsed").textContent = Math.round((Date.now() - t.startedAt) / 1000) + " 秒";
+  $("s-hidden").textContent = t.events.filter((e) => e.kind === "visibility" && e.state === "hidden").length + " 次";
+  $("s-main").textContent = t.mainTicks.length + " 次";
+  $("s-worker").textContent = t.workerTicks.length + " 次";
+  $("s-ws").textContent = `${t.wsState}，收到 ${t.wsPings.length} 個 ping`;
+  if (t.mode === "none" || t.mode === "pip-only") $("s-audio").textContent = "不播";
+}
+
+/** Background spans from visibility events, and how much ran inside them. */
+function summarize(t, endAt) {
+  // Away from Safari: from "hidden" or "blur" to "visible" or "focus". With a
+  // Picture in Picture window up, Safari keeps the page "visible" even while
+  // the user is in another app (seen on iOS 27.2); only blur and focus show it.
+  const spans = [];
+  let hiddenAt = null;
+  for (const e of t.events) {
+    const leaves = (e.kind === "visibility" && e.state === "hidden") || e.kind === "blur";
+    const returns = (e.kind === "visibility" && e.state === "visible") || e.kind === "focus";
+    if (leaves && hiddenAt === null) hiddenAt = e.t;
+    if (returns && hiddenAt !== null) { spans.push([hiddenAt, e.t]); hiddenAt = null; }
+  }
+  if (hiddenAt !== null) spans.push([hiddenAt, endAt]);
+  // Leave out the first 2 s after hiding and the last 1 s before showing:
+  // the switch itself is not what we measure.
+  const inside = (time) => spans.some(([a, b]) => time > a + 2000 && time < b - 1000);
+  const usableMs = spans.reduce((s, [a, b]) => s + Math.max(0, b - a - 3000), 0);
+  const expected = Math.floor(usableMs / 1000);
+  const gap = (times) => times.reduce((m, x, i) => (i ? Math.max(m, x - times[i - 1]) : m), 0);
+  const main = t.mainTicks;
+  const worker = t.workerTicks.map((x) => x.w);
+  const pings = t.wsPings.map((x) => x.m);
+  const closed = t.events.find((e) => e.kind === "ws-close");
+  const s = {
+    trial: t.id, mode: t.mode, ua: t.ua,
+    totalSec: Math.round((endAt - t.startedAt) / 1000),
+    hiddenSec: Math.round(spans.reduce((s, [a, b]) => s + (b - a), 0) / 1000),
+    hiddenSpans: spans.length,
+    expectedTicksInBackground: expected,
+    mainTicksInBackground: main.filter(inside).length,
+    workerTicksInBackground: worker.filter(inside).length,
+    wsPingsInBackground: pings.filter(inside).length,
+    beaconsSentInBackground: t.beacons.filter((b) => inside(b.sent)).length,
+    beaconsDoneInBackground: t.beacons.filter((b) => b.done && inside(b.done)).length,
+    maxMainGapSec: Math.round(gap(main) / 100) / 10,
+    maxWorkerGapSec: Math.round(gap(worker) / 100) / 10,
+    maxWsGapSec: Math.round(gap(pings) / 100) / 10,
+    wsClosedDuringTest: Boolean(closed),
+    wsCloseCode: closed ? closed.code : null,
+    audioEvents: Object.entries(t.events.filter((e) => e.kind === "audio")
+      .reduce((n, e) => ({ ...n, [e.type]: (n[e.type] || 0) + 1 }), {}))
+      .map(([type, n]) => (n > 1 ? `${type}×${n}` : type)),
+    audioPausedInBackground: t.events.some((e) => e.kind === "audio" && e.type === "pause" && inside(e.t)),
+    pipEvents: t.events.filter((e) => e.kind === "pip").map((e) => e.type + (e.via ? `(${e.via})` : "") + (e.message ? `: ${e.message}` : "")),
+  };
+  // Kept running: the Worker ticked and every WebSocket ping was answered.
+  // Main-thread timers don't count: Safari slows them in a hidden page
+  // (to one every 2 s on iOS 27.2) even while it keeps the page running.
+  const enough = (n) => expected > 0 && n >= expected * 0.8;
+  s.kept = expected > 0 && enough(s.workerTicksInBackground) && enough(s.wsPingsInBackground) && !s.wsClosedDuringTest;
+  return s;
+}
+
+async function stop() {
+  const t = trial;
+  if (!t) return;
+  const endAt = Date.now();
+  clearInterval(t.mainTimer);
+  clearInterval(t.beaconTimer);
+  t.worker.terminate();
+  if (t.audio) t.audio.pause();
+  if (PIP_MODES.includes(t.mode)) exitPip();
+  const summary = summarize(t, endAt);
+  ev("stop");
+  try { t.ws.close(1000, "done"); } catch {}
+  const raw = { ...t, audio: undefined, worker: undefined, ws: undefined, mainTimer: undefined, beaconTimer: undefined };
+  let uploaded = true;
+  try {
+    const r = await post("/result", { trial: t.id, summary, raw });
+    uploaded = r.ok;
+  } catch {
+    uploaded = false;
+  }
+  summary.uploaded = uploaded;
+  const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+  history.unshift(summary);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 20)));
+  trial = null;
+  draw();
+  $("run").hidden = true;
+  $("start").hidden = false;
+  showHistory();
+}
+
+function showHistory() {
+  const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+  $("results").hidden = history.length === 0;
+  $("result-list").replaceChildren(...history.map((s) => {
+    const div = document.createElement("div");
+    div.className = "result";
+    let verdict;
+    if (s.expectedTicksInBackground === 0) verdict = `<div class="verdict">沒有量到離開 Safari 的時間（${s.hiddenSec} 秒）</div>`;
+    else if (s.kept) verdict = `<div class="verdict ok">撐住了：離開 Safari ${s.hiddenSec} 秒都在跑</div>`;
+    else verdict = `<div class="verdict bad">被暫停了：離開 Safari ${s.hiddenSec} 秒</div>`;
+    div.innerHTML = verdict + `
+      <dl>
+        <dt>模式</dt><dd>${label(s.mode)}</dd>
+        <dt>主執行緒計時器</dt><dd>${s.mainTicksInBackground} / ${s.expectedTicksInBackground} 次，最長停 ${s.maxMainGapSec} 秒（背景時本來就會被放慢）</dd>
+        <dt>Worker</dt><dd>${s.workerTicksInBackground} / ${s.expectedTicksInBackground} 次，最長停 ${s.maxWorkerGapSec} 秒</dd>
+        <dt>WebSocket</dt><dd>${s.wsPingsInBackground} / ${s.expectedTicksInBackground} 個 ping，${s.wsClosedDuringTest ? "中途斷線（" + s.wsCloseCode + "）" : "沒斷"}</dd>
+        <dt>音訊事件</dt><dd>${s.audioEvents.join("、") || "—"}</dd>
+        <dt>小窗事件</dt><dd>${(s.pipEvents || []).join("、") || "—"}</dd>
+        <dt>上傳</dt><dd>${s.uploaded ? "已傳回 Mac" : "失敗"}</dd>
+      </dl>`;
+    return div;
+  }));
+}
+
+for (const b of document.querySelectorAll("button[data-mode]")) {
+  b.addEventListener("click", () => start(b.dataset.mode));
+}
+$("stop").addEventListener("click", stop);
+showHistory();
+</script>
+</body>
+</html>

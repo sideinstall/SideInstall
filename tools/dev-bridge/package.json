@@ -1,0 +1,12 @@
+{
+  "name": "@siw/dev-bridge",
+  "private": true,
+  "type": "module",
+  "description": "Development-only WebSocket to TCP bridge for spike S1. Not shipped.",
+  "scripts": {
+    "start": "node bridge.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,212 @@
+<script lang="ts">
+  import Icon from "./lib/Icon.svelte";
+  import { t } from "./lib/i18n";
+  import { devNav, href, mainNav, parseRoute, type Route } from "./lib/routes";
+  import Lab from "./app/Lab.svelte";
+  import Pair from "./app/Pair.svelte";
+  import Placeholder from "./app/Placeholder.svelte";
+  import Settings from "./app/Settings.svelte";
+
+  let route = $state<Route>(parseRoute(location.hash));
+
+  $effect(() => {
+    const onHash = () => (route = parseRoute(location.hash));
+    addEventListener("hashchange", onHash);
+    return () => removeEventListener("hashchange", onHash);
+  });
+
+  const current = $derived([...mainNav, ...devNav].find((n) => n.id === route)!);
+  // A dev page counts as part of Settings for the phone tab bar.
+  const tabRoute = $derived<Route>(devNav.some((n) => n.id === route) ? "settings" : route);
+</script>
+
+<div class="shell">
+  <nav class="sidebar" aria-label={t("app.name")}>
+    <div class="brand">{t("app.name")}</div>
+    <ul>
+      {#each mainNav as item (item.id)}
+        <li>
+          <a href={href(item.id)} aria-current={route === item.id ? "page" : undefined}>
+            <Icon name={item.icon} size={22} />
+            <span>{t(item.label)}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
+    <div class="section">{t("nav.dev")}</div>
+    <ul>
+      {#each devNav as item (item.id)}
+        <li>
+          <a href={href(item.id)} aria-current={route === item.id ? "page" : undefined}>
+            <Icon name={item.icon} size={22} />
+            <span>{t(item.label)}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
+  </nav>
+
+  <main class="content">
+    <header class="topbar">
+      <h1>{t(current.label)}</h1>
+    </header>
+    <div class="page">
+      {#if route === "lab"}
+        <Lab />
+      {:else if route === "devices"}
+        <Pair />
+      {:else if route === "settings"}
+        <Settings />
+      {:else}
+        <Placeholder />
+      {/if}
+    </div>
+  </main>
+
+  <nav class="tabbar" aria-label={t("app.name")}>
+    {#each mainNav as item (item.id)}
+      <a href={href(item.id)} aria-current={tabRoute === item.id ? "page" : undefined}>
+        <Icon name={item.icon} size={26} />
+        <span>{t(item.label)}</span>
+      </a>
+    {/each}
+  </nav>
+</div>
+
+<style>
+  .shell {
+    min-height: 100dvh;
+  }
+
+  /* ---------- compact: phone, iPad split views ---------- */
+  .sidebar {
+    display: none;
+  }
+
+  .content {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+    /* room for the tab bar */
+    padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+  }
+
+  .topbar h1 {
+    margin: 0;
+    font-size: 1.9rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+
+  .page {
+    padding: 8px 16px 24px;
+  }
+
+  .tabbar {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 10;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    padding: 6px env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-top: 0.5px solid var(--separator);
+  }
+
+  .tabbar a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    min-height: var(--tap);
+    padding: 2px 0 4px;
+    color: var(--text-2);
+    text-decoration: none;
+    font-size: 0.68rem;
+    font-weight: 500;
+  }
+
+  .tabbar a[aria-current="page"] {
+    color: var(--accent);
+  }
+
+  /* ---------- regular: iPad full screen, desktop ---------- */
+  @media (min-width: 768px) {
+    .shell {
+      display: grid;
+      grid-template-columns: var(--sidebar-width) 1fr;
+    }
+
+    .tabbar {
+      display: none;
+    }
+
+    .sidebar {
+      display: block;
+      position: sticky;
+      top: 0;
+      height: 100dvh;
+      overflow-y: auto;
+      padding: calc(16px + env(safe-area-inset-top)) 12px 16px calc(12px + env(safe-area-inset-left));
+      background: var(--sidebar);
+      border-right: 0.5px solid var(--separator);
+    }
+
+    .brand {
+      padding: 4px 12px 14px;
+      font-size: 1.15rem;
+      font-weight: 700;
+    }
+
+    .section {
+      padding: 18px 12px 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-2);
+    }
+
+    .sidebar ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .sidebar a {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-height: var(--tap);
+      padding: 0 12px;
+      border-radius: 10px;
+      color: var(--text);
+      text-decoration: none;
+    }
+
+    .sidebar a[aria-current="page"] {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .content {
+      padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) 0;
+      min-width: 0;
+    }
+
+    .topbar,
+    .page {
+      padding-left: 32px;
+      padding-right: 32px;
+    }
+  }
+</style>
