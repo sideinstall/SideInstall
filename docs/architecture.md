@@ -154,10 +154,12 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 
 - **mDNS relay（配對小幫手）**：一定要跟 iPhone 在同一個 L2 網路（同一個 Wi-Fi／區網），多播才到得了。網站上有三個版本，網頁第 1 步給的是 Rust 版：
   - Rust 版（2026-12-01，原始碼在 `tools/pair-helper`）：一個免安裝的靜態執行檔，`curl -fsSL https://sideinstall.github.io/helper.sh | sh` 會依系統下載 `helper/pair-helper-linux-x86_64`、`-linux-aarch64` 或 `-macos`（universal）再執行。跟 shell 版一樣用 50891 給網頁、50890 給 iPhone，差別是：
-    - 可以選網卡：`--iface NAME`（可重複）、`--all`、`--list`。沒指定時用網頁連進來的那張網卡；那張是 Tailscale 這類通道時，改用所有區網網卡（跳過 lo、utun、tailscale、docker 這類）。
-    - mDNS 封包自己產生，不送網頁給的那包：A／AAAA 放所選網卡的 IPv4 和最多 2 個公網或 ULA 的 IPv6（網頁連進來的那個排第一），埠是真的聽到的埠（50890 被佔走時改用系統給的）。網頁給的那包只用來取服務名稱和 TXT。結束時（含 Ctrl+C）送 goodbye。
+    - 在網頁連進來的那張網卡上廣播；那張是 Tailscale 這類通道時，改用所有區網網卡。不讓使用者選網卡（2026-12-01 決定：連進來的那張就對了，也就不用為了選網卡改協定）。
+    - 「區網網卡」是 up、有 MULTICAST 旗標、名字不是 lo、utun、tailscale、docker 這類的網卡。給出去的位址（啟動時印的、QR code 裡的、A／AAAA）不含 169.254.0.0/16、fe80::/10，也不含 deprecated、tentative、duplicated 的 IPv6；穩定的 IPv6 排在暫時（隱私）位址前面。IPv6 位址的狀態在 Linux 讀 `/proc/net/if_inet6`，macOS 用 `SIOCGIFAFLAG_IN6`。
+    - mDNS 封包自己產生，不送網頁給的那包：A／AAAA 放那張網卡的 IPv4 和最多 2 個 IPv6（網頁連進來的那個排第一），埠是真的聽到的埠（50890 被佔走時改用系統給的）。網頁給的那包只用來取服務名稱和 TXT。結束時（含 Ctrl+C）送 goodbye。
+    - 啟動時印出 QR code：`https://sideinstall.github.io/#/devices?pair&helper=<IPv4>,<IPv6>…`（位址最多 2 個 IPv6，埠不是 50891 時才寫）。用 iPhone 的相機掃描就會在 Safari 打開配對頁，填好位址：經 Tailscale 時優先選 subnet route 涵蓋的位址，沒有就選 IPv6（出口節點會轉送它）；經 Wisp 時選 IPv4。其他位址列成按鈕可以換。`--site` 改 QR code 指向的網站。IPv6 太長、不好抄，這樣就不用抄；iOS 輸入框內建的「掃描文字」也能用，但十六進位容易認錯。
     - 每張網卡各送一次：IPv4 用 `IP_MULTICAST_IF`，IPv6 用網卡 index 送 ff02::fb，TTL／hop limit 255。
-    - 依賴只有 socket2、if-addrs、ctrlc。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
+    - 依賴只有 socket2、libc、qrcodegen、ctrlc。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
   - 另外兩個版本放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），複製貼上就能用：
     - `pair-helper.sh`：POSIX sh 加 socat。給 Linux、橋接網路的 Linux VM、Android Termux、WSL1（WSL2 在 NAT 後面，不行）。用 socat 送出網頁產生的 mDNS 封包。
     - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。

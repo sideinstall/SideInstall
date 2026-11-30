@@ -2,9 +2,11 @@
   // Get a pairing file: docs/architecture.md section 5.4. A LAN helper
   // (pair-helper.sh / pair-helper.swift on https://sideinstall.github.io) sends the mDNS announcement and passes the
   // iPhone's connection through; the engine does the pairing itself.
+  import { untrack } from "svelte";
   import { engine, EngineCallError } from "../engine-client";
   import type { PairResult, PairingEvent } from "../engine-client/protocol";
-  import { formatHostPort, parseHostPort } from "../lib/host-port";
+  import { helperLinkAddresses, pickHelper } from "../lib/helper-link";
+  import { formatHostPort, parseHostPort, type HostPort } from "../lib/host-port";
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
   import { pairingStore } from "../state/pairing.svelte";
@@ -27,6 +29,14 @@
   const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as { helperHost?: string; deviceHost?: string };
 
   let helperHost = $state(saved.helperHost ?? (isIpv4(location.hostname) ? location.hostname : ""));
+  // Opened from the helper's QR code: its addresses, the likeliest one filled in.
+  const linked = helperLinkAddresses(location.hash, HELPER_PORT);
+  const fromLink: HostPort[] = $state(linked);
+  if (linked.length) {
+    helperHost = formatHostPort(pickHelper(linked, app.state?.connection.mode, [])!, HELPER_PORT);
+    // Not again on reload: from then on the field keeps what's in it.
+    history.replaceState(null, "", "#/devices?add");
+  }
   /** The address to keep for the device after pairing (e.g. its tailnet 100.x); empty = the Wi-Fi IP seen while pairing. */
   let deviceHost = $state(saved.deviceHost ?? "");
   /** How the page reaches the helper, for the status line ("Tailscale exit node iphone171"). */
@@ -55,6 +65,22 @@
 
   $effect(() => {
     localStorage.setItem("siw.pair", JSON.stringify({ helperHost, deviceHost }));
+  });
+
+  // Over Tailscale, an address a subnet route covers beats the IPv6 guess
+  // (once, and not over something typed meanwhile).
+  let refined = false;
+  $effect(() => {
+    if (refined || !linked.length || app.state?.connection.mode !== "tailscale") return;
+    refined = true;
+    const guess = untrack(() => helperHost);
+    engine
+      .call("tailscaleStatus", {})
+      .then((st) => {
+        const best = pickHelper(linked, "tailscale", st?.subnetRoutes ?? []);
+        if (best && helperHost === guess) helperHost = formatHostPort(best, HELPER_PORT);
+      })
+      .catch(() => {});
   });
 
   // A ticking clock while connecting, so a slow dial doesn't look like nothing.
@@ -263,6 +289,17 @@
       />
       <small class="muted">{t("pair.helperHint")}</small>
     </label>
+    {#if fromLink.length > 1}
+      <div class="from-link">
+        <small class="muted">{t("pair.fromQr")}</small>
+        {#each fromLink as h (formatHostPort(h, -1))}
+          {@const text = formatHostPort(h, HELPER_PORT)}
+          <button class="button secondary small mono" class:chosen={helperHost === text} type="button" disabled={running} onclick={() => (helperHost = text)}>
+            {text}
+          </button>
+        {/each}
+      </div>
+    {/if}
     <HostPicker
       value={deviceHost}
       device={{ name: "", model: "" }}
@@ -372,6 +409,16 @@
     background: var(--bg);
   }
 
+  .from-link {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: -4px;
+  }
+  .from-link .chosen {
+    outline: 2px solid var(--accent, currentColor);
+  }
   .command {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;

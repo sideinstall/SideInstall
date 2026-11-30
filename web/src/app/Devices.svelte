@@ -16,7 +16,8 @@
   let infos = $state<Record<string, DeviceInfo>>({});
   let errors = $state<Record<string, string>>({});
   let testing = $state<string | null>(null);
-  let adding = $state<"pair" | "import" | null>(null);
+  // "?pair": the pairing helper's QR code opens pairing directly.
+  let adding = $state<"pair" | "import" | null>(/[?&]pair\b/.test(location.hash) ? "pair" : null);
 
   let importName = $state("iPhone");
   let importHost = $state("");
@@ -26,7 +27,7 @@
   // Settings › Connection's last step ("Go to Add Device") lands here.
   let addCard = $state<HTMLElement>();
   $effect(() => {
-    if (addCard && /[?&]add\b/.test(location.hash)) addCard.scrollIntoView({ block: "start", behavior: "smooth" });
+    if (addCard && /[?&](add|pair)\b/.test(location.hash)) addCard.scrollIntoView({ block: "start", behavior: "smooth" });
   });
 
   async function test(d: DeviceRecord) {

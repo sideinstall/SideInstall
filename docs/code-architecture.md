@@ -365,7 +365,7 @@ sequenceDiagram
 | SideStore、SideStep | AGPL-3.0 | 只參考，不沿用程式碼 |
 | unicorn（網頁內 anisette 用） | GPLv2 | 做成獨立的選用模組，主程式不連結它（第 8 節；[sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine)） |
 | BariStore | MIT | `mdns.rs` 和小幫手的 `dns.rs` 參考它的 mDNS 封包格式，授權文字在 `THIRD_PARTY_NOTICES.md` |
-| socket2、if-addrs、ctrlc、nix、musl（配對小幫手的執行檔） | MIT／Apache-2.0／BSD-3-Clause | 原生執行檔，Linux 版靜態連結 musl，列在 `THIRD_PARTY_NOTICES.md` |
+| socket2、libc、qrcodegen、ctrlc、nix、musl（配對小幫手的執行檔） | MIT／Apache-2.0 | 原生執行檔，Linux 版靜態連結 musl，列在 `THIRD_PARTY_NOTICES.md` |
 | Anisette.py | MIT | 網頁內 anisette 的參考實作 |
 | anisette-js | 沒有授權檔 | 只能參考，不沿用程式碼 |
 | Apple 的 `libCoreADI.so`、`libstoreservicescore.so` | Apple 專有 | 不放在我們的網站上；由使用者的瀏覽器直接從 Apple 下載 |

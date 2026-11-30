@@ -11,18 +11,31 @@ const MDNS_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 const MDNS_PORT: u16 = 5353;
 
+/// What the system says about one IPv6 address.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct V6Flags {
+    /// Past its preferred lifetime: kept for existing connections only.
+    pub deprecated: bool,
+    /// A privacy address that rotates (RFC 8981).
+    pub temporary: bool,
+    /// Tentative, duplicated or detached: not usable yet, or not at all.
+    pub not_ready: bool,
+}
+
 /// One network interface and its addresses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Iface {
     pub name: String,
     pub index: u32,
+    pub up: bool,
+    pub multicast: bool,
     pub v4: Vec<Ipv4Addr>,
-    pub v6: Vec<Ipv6Addr>,
+    pub v6: Vec<(Ipv6Addr, V6Flags)>,
 }
 
 impl Iface {
-    /// Tunnels, loopback and virtual bridges: not the iPhone's Wi-Fi. They
-    /// are left out unless asked for by name.
+    /// Up, does multicast, and isn't loopback, a tunnel or a virtual bridge:
+    /// could be the iPhone's Wi-Fi.
     pub fn is_lan_like(&self) -> bool {
         const NOT_LAN: &[&str] = &[
             "lo",
@@ -46,32 +59,54 @@ impl Iface {
             "ppp",
         ];
         let lower = self.name.to_ascii_lowercase();
-        !NOT_LAN.iter().any(|p| lower.starts_with(p))
-            && (!self.v4.is_empty() || self.v6.iter().any(is_global_v6))
+        self.up
+            && self.multicast
+            && !NOT_LAN.iter().any(|p| lower.starts_with(p))
+            && (!self.usable_v4().is_empty() || !self.usable_v6().is_empty())
     }
 
-    /// The addresses to put in the announcement: IPv4 (not link-local), and
-    /// up to `MAX_V6` global or unique-local IPv6 ones (macOS and others keep
-    /// several temporary addresses). `reached` is the address the page
-    /// connected to: known to work, so it goes first.
+    /// IPv4 addresses to give out: not link-local (169.254.0.0/16).
+    pub fn usable_v4(&self) -> Vec<Ipv4Addr> {
+        self.v4
+            .iter()
+            .filter(|a| !a.is_link_local() && !a.is_unspecified())
+            .copied()
+            .collect()
+    }
+
+    /// IPv6 addresses to give out: global or unique-local, not deprecated
+    /// and not tentative or duplicated; stable ones before temporary ones.
+    pub fn usable_v6(&self) -> Vec<Ipv6Addr> {
+        let mut ok: Vec<&(Ipv6Addr, V6Flags)> = self
+            .v6
+            .iter()
+            .filter(|(a, f)| is_global_v6(a) && !f.deprecated && !f.not_ready)
+            .collect();
+        ok.sort_by_key(|(_, f)| f.temporary);
+        ok.into_iter().map(|(a, _)| *a).collect()
+    }
+
+    /// A temporary (privacy) address of this interface.
+    pub fn is_temporary(&self, a: &Ipv6Addr) -> bool {
+        self.v6.iter().any(|(b, f)| b == a && f.temporary)
+    }
+
+    /// The addresses to put in the announcement: the usable IPv4 ones and up
+    /// to `MAX_V6` usable IPv6 ones. `reached` is the address the page
+    /// connected to: known to work, so it goes first when it's usable.
     pub fn announce_addresses(&self, reached: Option<IpAddr>) -> Vec<IpAddr> {
         const MAX_V6: usize = 2;
-        let mut out: Vec<IpAddr> = self
-            .v4
-            .iter()
-            .filter(|a| !a.is_link_local())
-            .map(|a| IpAddr::V4(*a))
-            .collect();
+        let mut out: Vec<IpAddr> = self.usable_v4().into_iter().map(IpAddr::V4).collect();
+        let usable = self.usable_v6();
         let mut v6: Vec<Ipv6Addr> = vec![];
         if let Some(IpAddr::V6(r)) = reached.map(unmap)
-            && self.v6.contains(&r)
-            && is_global_v6(&r)
+            && usable.contains(&r)
         {
             v6.push(r);
         }
-        for a in self.v6.iter().filter(|a| is_global_v6(a)) {
-            if v6.len() < MAX_V6 && !v6.contains(a) {
-                v6.push(*a);
+        for a in usable {
+            if v6.len() < MAX_V6 && !v6.contains(&a) {
+                v6.push(a);
             }
         }
         out.extend(v6.into_iter().map(IpAddr::V6));
@@ -84,26 +119,156 @@ pub fn is_global_v6(a: &Ipv6Addr) -> bool {
     !a.is_loopback() && !a.is_unspecified() && (a.segments()[0] & 0xffc0) != 0xfe80
 }
 
-/// The machine's interfaces with addresses, by name.
+/// The machine's interfaces with addresses, by name, with their flags
+/// (getifaddrs) and their IPv6 addresses' state (Linux: /proc/net/if_inet6;
+/// macOS: SIOCGIFAFLAG_IN6).
 pub fn interfaces() -> io::Result<Vec<Iface>> {
+    let v6_state = V6State::new();
     let mut by_name: BTreeMap<String, Iface> = BTreeMap::new();
-    for i in if_addrs::get_if_addrs()? {
-        let entry = by_name.entry(i.name.clone()).or_insert_with(|| Iface {
-            index: i.index.unwrap_or(0),
-            name: i.name.clone(),
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs fills `head` with a list we free below.
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut cur = head;
+    while !cur.is_null() {
+        // SAFETY: a node of the list getifaddrs returned, freed only after the loop.
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_addr.is_null() || ifa.ifa_name.is_null() {
+            continue;
+        }
+        // SAFETY: a NUL-terminated name from getifaddrs.
+        let cname = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) };
+        let name = cname.to_string_lossy().into_owned();
+        let flags = ifa.ifa_flags as libc::c_int;
+        let entry = by_name.entry(name.clone()).or_insert_with(|| Iface {
+            // SAFETY: the same NUL-terminated name.
+            index: unsafe { libc::if_nametoindex(cname.as_ptr()) },
+            name: name.clone(),
+            up: false,
+            multicast: false,
             v4: vec![],
             v6: vec![],
         });
-        match i.ip() {
-            IpAddr::V4(a) if !a.is_loopback() => entry.v4.push(a),
-            IpAddr::V6(a) if !a.is_loopback() => entry.v6.push(a),
+        entry.up |= flags & libc::IFF_UP != 0;
+        entry.multicast |= flags & libc::IFF_MULTICAST != 0;
+        // SAFETY: ifa_addr is non-null and its family says which sockaddr it is.
+        match unsafe { (*ifa.ifa_addr).sa_family } as libc::c_int {
+            libc::AF_INET => {
+                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let a = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if !a.is_loopback() {
+                    entry.v4.push(a);
+                }
+            }
+            libc::AF_INET6 => {
+                let sin6 = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
+                let a = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+                if !a.is_loopback() {
+                    entry.v6.push((a, v6_state.flags(&name, sin6)));
+                }
+            }
             _ => {}
         }
     }
+    // SAFETY: the list from getifaddrs, no longer used.
+    unsafe { libc::freeifaddrs(head) };
     Ok(by_name
         .into_values()
         .filter(|i| !i.v4.is_empty() || !i.v6.is_empty())
         .collect())
+}
+
+/// Linux (and Android): the flags column of /proc/net/if_inet6. Empty when
+/// it can't be read; then no address counts as deprecated.
+#[cfg(not(target_vendor = "apple"))]
+struct V6State(std::collections::HashMap<(String, Ipv6Addr), u8>);
+
+#[cfg(not(target_vendor = "apple"))]
+impl V6State {
+    fn new() -> Self {
+        let text = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
+        V6State(
+            parse_if_inet6(&text)
+                .into_iter()
+                .map(|(name, a, f)| ((name, a), f))
+                .collect(),
+        )
+    }
+
+    fn flags(&self, name: &str, sin6: &libc::sockaddr_in6) -> V6Flags {
+        let a = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+        let f = self.0.get(&(name.to_string(), a)).copied().unwrap_or(0);
+        // include/uapi/linux/if_addr.h
+        const TEMPORARY: u8 = 0x01;
+        const DADFAILED: u8 = 0x08;
+        const DEPRECATED: u8 = 0x20;
+        const TENTATIVE: u8 = 0x40;
+        V6Flags {
+            deprecated: f & DEPRECATED != 0,
+            temporary: f & TEMPORARY != 0,
+            not_ready: f & (DADFAILED | TENTATIVE) != 0,
+        }
+    }
+}
+
+/// macOS: asks the kernel about each address (SIOCGIFAFLAG_IN6).
+#[cfg(target_vendor = "apple")]
+struct V6State(Option<Socket>);
+
+#[cfg(target_vendor = "apple")]
+impl V6State {
+    fn new() -> Self {
+        V6State(Socket::new(Domain::IPV6, Type::DGRAM, None).ok())
+    }
+
+    fn flags(&self, name: &str, sin6: &libc::sockaddr_in6) -> V6Flags {
+        use std::os::fd::AsRawFd;
+        let Some(sock) = &self.0 else {
+            return V6Flags::default();
+        };
+        // SAFETY: in6_ifreq is plain data; all zeroes is a valid value.
+        let mut req: libc::in6_ifreq = unsafe { std::mem::zeroed() };
+        for (dst, src) in req
+            .ifr_name
+            .iter_mut()
+            .zip(name.bytes().take(libc::IFNAMSIZ - 1))
+        {
+            *dst = src as libc::c_char;
+        }
+        req.ifr_ifru.ifru_addr = *sin6;
+        // SAFETY: SIOCGIFAFLAG_IN6 reads and writes an in6_ifreq.
+        if unsafe { libc::ioctl(sock.as_raw_fd(), libc::SIOCGIFAFLAG_IN6, &mut req) } < 0 {
+            return V6Flags::default();
+        }
+        // SAFETY: the kernel filled in the flags member.
+        let f = unsafe { req.ifr_ifru.ifru_flags6 };
+        V6Flags {
+            deprecated: f & libc::IN6_IFF_DEPRECATED != 0,
+            temporary: f & libc::IN6_IFF_TEMPORARY != 0,
+            not_ready: f
+                & (libc::IN6_IFF_TENTATIVE | libc::IN6_IFF_DUPLICATED | libc::IN6_IFF_DETACHED)
+                != 0,
+        }
+    }
+}
+
+/// /proc/net/if_inet6 lines: "20010db8…0001 02 40 00 80     eth0"
+/// (address, index, prefix length, scope, flags, name), all hex.
+#[cfg_attr(target_vendor = "apple", allow(dead_code))]
+fn parse_if_inet6(text: &str) -> Vec<(String, Ipv6Addr, u8)> {
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 6 || f[0].len() != 32 {
+                return None;
+            }
+            let addr = u128::from_str_radix(f[0], 16).ok()?;
+            let flags = u8::from_str_radix(f[4], 16).ok()?;
+            Some((f[5].to_string(), Ipv6Addr::from(addr), flags))
+        })
+        .collect()
 }
 
 /// The interface that owns `addr` (an IPv4-mapped IPv6 address counts as IPv4).
@@ -111,7 +276,7 @@ pub fn owner_of(ifaces: &[Iface], addr: IpAddr) -> Option<&Iface> {
     let addr = unmap(addr);
     ifaces.iter().find(|i| match addr {
         IpAddr::V4(a) => i.v4.contains(&a),
-        IpAddr::V6(a) => i.v6.contains(&a),
+        IpAddr::V6(a) => i.v6.iter().any(|(b, _)| *b == a),
     })
 }
 
@@ -128,7 +293,7 @@ pub fn unmap(addr: IpAddr) -> IpAddr {
 pub fn send_mdns(iface: &Iface, packet: &[u8]) -> io::Result<()> {
     let mut sent = false;
     let mut last_err = None;
-    if let Some(v4) = iface.v4.first() {
+    if let Some(v4) = iface.usable_v4().first().or(iface.v4.first()) {
         let r = (|| {
             let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
             s.set_multicast_if_v4(v4)?;
@@ -220,23 +385,46 @@ pub fn listen_patiently(
 mod tests {
     use super::*;
 
-    fn iface(name: &str, v4: &[&str], v6: &[&str]) -> Iface {
+    fn iface(name: &str, v4: &[&str], v6: &[(&str, V6Flags)]) -> Iface {
         Iface {
             name: name.into(),
             index: 3,
+            up: true,
+            multicast: true,
             v4: v4.iter().map(|a| a.parse().unwrap()).collect(),
-            v6: v6.iter().map(|a| a.parse().unwrap()).collect(),
+            v6: v6.iter().map(|(a, f)| (a.parse().unwrap(), *f)).collect(),
         }
     }
 
+    const OK: V6Flags = V6Flags {
+        deprecated: false,
+        temporary: false,
+        not_ready: false,
+    };
+    const TEMP: V6Flags = V6Flags {
+        temporary: true,
+        ..OK
+    };
+    const OLD: V6Flags = V6Flags {
+        deprecated: true,
+        ..OK
+    };
+
     #[test]
-    fn lan_like_leaves_out_tunnels() {
+    fn lan_like_leaves_out_tunnels_and_non_multicast() {
         assert!(iface("en0", &["192.168.1.10"], &[]).is_lan_like());
-        assert!(iface("eth0", &[], &["2001:db8::10"]).is_lan_like());
-        assert!(!iface("eth1", &[], &["fe80::1"]).is_lan_like());
+        assert!(iface("eth0", &[], &[("2001:db8::10", OK)]).is_lan_like());
+        assert!(!iface("eth1", &[], &[("fe80::1", OK)]).is_lan_like());
+        assert!(!iface("eth1", &["169.254.3.4"], &[("2001:db8::10", OLD)]).is_lan_like());
         assert!(!iface("tailscale0", &["100.100.1.1"], &[]).is_lan_like());
         assert!(!iface("utun4", &["100.100.1.1"], &[]).is_lan_like());
         assert!(!iface("docker0", &["172.17.0.1"], &[]).is_lan_like());
+        let mut no_mc = iface("eth2", &["10.0.0.2"], &[]);
+        no_mc.multicast = false;
+        assert!(!no_mc.is_lan_like());
+        let mut down = iface("eth3", &["10.0.0.3"], &[]);
+        down.up = false;
+        assert!(!down.is_lan_like());
     }
 
     #[test]
@@ -244,27 +432,41 @@ mod tests {
         let i = iface(
             "en0",
             &["192.168.1.10", "169.254.3.4"],
-            &["fe80::1", "2001:db8::10", "fd00::5", "2001:db8::77"],
+            &[
+                ("fe80::1", OK),
+                ("2001:db8::99", TEMP),
+                ("2001:db8::10", OLD),
+                ("fd00::5", OK),
+                ("2001:db8::77", OK),
+            ],
         );
         let got: Vec<String> = i
             .announce_addresses(None)
             .iter()
             .map(|a| a.to_string())
             .collect();
-        assert_eq!(got, ["192.168.1.10", "2001:db8::10", "fd00::5"]);
-        // The address the page reached comes first and is always kept.
+        // Link-local and deprecated left out; stable before temporary.
+        assert_eq!(got, ["192.168.1.10", "fd00::5", "2001:db8::77"]);
+        // The address the page reached comes first.
         let got: Vec<String> = i
-            .announce_addresses(Some("2001:db8::77".parse().unwrap()))
+            .announce_addresses(Some("2001:db8::99".parse().unwrap()))
             .iter()
             .map(|a| a.to_string())
             .collect();
-        assert_eq!(got, ["192.168.1.10", "2001:db8::77", "2001:db8::10"]);
+        assert_eq!(got, ["192.168.1.10", "2001:db8::99", "fd00::5"]);
+        // Unless it's deprecated.
+        let got: Vec<String> = i
+            .announce_addresses(Some("2001:db8::10".parse().unwrap()))
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        assert_eq!(got, ["192.168.1.10", "fd00::5", "2001:db8::77"]);
     }
 
     #[test]
     fn finds_the_owner_of_mapped_addresses() {
         let list = vec![
-            iface("en0", &["192.168.1.10"], &["2001:db8::10"]),
+            iface("en0", &["192.168.1.10"], &[("2001:db8::10", OLD)]),
             iface("en1", &["10.0.0.2"], &[]),
         ];
         assert_eq!(
@@ -273,6 +475,7 @@ mod tests {
                 .name,
             "en1"
         );
+        // A deprecated address still names its interface.
         assert_eq!(
             owner_of(&list, "2001:db8::10".parse().unwrap())
                 .unwrap()
@@ -284,6 +487,27 @@ mod tests {
             unmap("::ffff:192.168.1.9".parse().unwrap()).to_string(),
             "192.168.1.9"
         );
+    }
+
+    #[test]
+    fn reads_proc_if_inet6() {
+        let text = "20010db8000000000000000000000010 02 40 00 20     eth0\n\
+                    fe800000000000000000000000000001 02 40 20 80     eth0\n\
+                    00000000000000000000000000000001 01 80 10 80       lo\n\
+                    junk\n";
+        let got = parse_if_inet6(text);
+        assert_eq!(got.len(), 3);
+        assert_eq!(
+            got[0],
+            ("eth0".into(), "2001:db8::10".parse().unwrap(), 0x20)
+        );
+        assert_eq!(got[2].0, "lo");
+    }
+
+    #[test]
+    fn lists_this_machines_interfaces() {
+        let list = interfaces().unwrap();
+        assert!(list.iter().all(|i| !i.name.is_empty()));
     }
 
     #[test]

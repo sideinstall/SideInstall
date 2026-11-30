@@ -13,14 +13,18 @@
 //!                  "SIWD" | u8 len | iPhone's IP   then raw bytes both ways
 //!                  "SIWE" | u8 len | message       failed
 //! From the page's announcement it keeps the service and TXT records and
-//! writes the address records itself (the chosen interfaces' IPv4 and IPv6),
-//! with the port it really listens on for the iPhone.
+//! writes the address records itself, with the port it really listens on for
+//! the iPhone. It announces on the interface the page reached it through, or
+//! on every LAN interface when that one is a tunnel (Tailscale and the like).
+//! Addresses it gives out leave out link-local ones, deprecated IPv6 ones and
+//! interfaces without multicast.
 
 mod dns;
 mod net;
+mod qr;
 
-use std::io::{self, Read, Write};
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::io::{self, IsTerminal, Read, Write};
+use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -37,43 +41,34 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const DEVICE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 struct Options {
-    ifaces: Vec<String>,
-    all: bool,
     page_port: u16,
     device_port: u16,
+    site: String,
 }
 
 fn usage() -> ! {
     eprintln!(
         "Sideinstall Web pairing helper {VERSION}\n\n\
-         usage: pair-helper [--iface NAME]... [--all] [--page-port 50891] [--device-port 50890]\n       \
-         pair-helper --list\n\n\
-         --iface NAME    announce on this interface (repeat for more); default: the one\n                \
-         the page reached this machine on, or every LAN interface if that was a tunnel\n\
-         --all           announce on every LAN interface\n\
-         --list          show the interfaces and exit\n\
+         usage: pair-helper [--page-port 50891] [--device-port 50890] [--site URL]\n\n\
          --page-port     where the page connects (default 50891)\n\
-         --device-port   where the iPhone connects (default 50890; 0 = any free port)"
+         --device-port   where the iPhone connects (default 50890; 0 = any free port)\n\
+         --site          the page the QR code opens (default https://sideinstall.github.io/)"
     );
     std::process::exit(2)
 }
 
-fn parse_args() -> (Options, bool) {
+fn parse_args() -> Options {
     let mut o = Options {
-        ifaces: vec![],
-        all: false,
         page_port: 50891,
         device_port: 50890,
+        site: "https://sideinstall.github.io/".into(),
     };
-    let mut list = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || args.next().unwrap_or_else(|| usage());
         match a.as_str() {
-            "--iface" | "-i" => o.ifaces.push(value()),
-            "--all" => o.all = true,
-            "--list" => list = true,
             "--page-port" => o.page_port = value().parse().unwrap_or_else(|_| usage()),
+            "--site" => o.site = value(),
             "--device-port" => o.device_port = value().parse().unwrap_or_else(|_| usage()),
             "--version" | "-V" => {
                 println!("pair-helper {VERSION}");
@@ -82,7 +77,7 @@ fn parse_args() -> (Options, bool) {
             _ => usage(),
         }
     }
-    (o, list)
+    o
 }
 
 fn say(msg: impl AsRef<str>) {
@@ -90,45 +85,25 @@ fn say(msg: impl AsRef<str>) {
     let _ = io::stdout().flush();
 }
 
-/// "en0: 192.168.1.10, 2001:db8::10 (+3 more)": the addresses it would
-/// announce, then how many others (link-local, temporary) it leaves out.
-fn describe(i: &Iface) -> String {
-    let shown = i.announce_addresses(None);
-    let hidden = i.v4.len() + i.v6.len() - shown.len();
-    let mut addrs: Vec<String> = shown.iter().map(|a| a.to_string()).collect();
-    if addrs.is_empty() {
-        addrs.push("no usable address".into());
-    }
-    let more = if hidden > 0 {
-        format!(" (+{hidden} more)")
-    } else {
-        String::new()
-    };
-    format!(
-        "{}{}: {}{more}",
-        i.name,
-        if i.is_lan_like() { "" } else { " (not LAN)" },
-        addrs.join(", ")
-    )
+/// Where the page can reach this machine: the LAN interfaces' usable IPv4
+/// addresses, then up to `max_v6` usable IPv6 ones, stable before temporary.
+fn page_addresses(ifaces: &[Iface], max_v6: usize) -> Vec<IpAddr> {
+    let lan: Vec<&Iface> = ifaces.iter().filter(|i| i.is_lan_like()).collect();
+    let mut v6: Vec<(bool, Ipv6Addr)> = lan
+        .iter()
+        .flat_map(|i| i.usable_v6().into_iter().map(|a| (i.is_temporary(&a), a)))
+        .collect();
+    v6.sort_by_key(|(temporary, _)| *temporary);
+    let v4 = lan.iter().flat_map(|i| i.usable_v4()).map(IpAddr::V4);
+    v4.chain(v6.into_iter().take(max_v6).map(|(_, a)| IpAddr::V6(a)))
+        .collect()
 }
 
-/// "a.b.c.d:port" and "[v6]:port" for the page, LAN interfaces first.
-fn page_addresses(ifaces: &[Iface], port: u16) -> (Vec<String>, Vec<String>) {
-    let mut v4 = vec![];
-    let mut v6 = vec![];
-    for i in ifaces.iter().filter(|i| i.is_lan_like()) {
-        v4.extend(
-            i.v4.iter()
-                .filter(|a| !a.is_link_local())
-                .map(|a| format!("{a}:{port}")),
-        );
-        v6.extend(
-            i.v6.iter()
-                .filter(|a| net::is_global_v6(a))
-                .map(|a| format!("[{a}]:{port}")),
-        );
+fn with_port(a: &IpAddr, port: u16) -> String {
+    match a {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
     }
-    (v4, v6)
 }
 
 fn frame(tag: &[u8; 4], text: &str) -> Vec<u8> {
@@ -174,26 +149,15 @@ fn read_hello(page: &mut TcpStream) -> Result<Hello, String> {
     Ok(Hello { announce })
 }
 
-/// The interfaces to announce on for a page that reached us at `local`.
-fn choose(opts: &Options, ifaces: &[Iface], local: IpAddr) -> Result<Vec<Iface>, String> {
-    if !opts.ifaces.is_empty() {
-        let mut chosen = vec![];
-        for name in &opts.ifaces {
-            match ifaces.iter().find(|i| &i.name == name) {
-                Some(i) => chosen.push(i.clone()),
-                None => return Err(format!("no interface named {name} (see --list)")),
-            }
-        }
-        return Ok(chosen);
-    }
-    if !opts.all
-        && let Some(i) = net::owner_of(ifaces, local).filter(|i| i.is_lan_like())
-    {
+/// The interfaces to announce on for a page that reached us at `local`: that
+/// address's interface, or every LAN interface when it's a tunnel.
+fn choose(ifaces: &[Iface], local: IpAddr) -> Result<Vec<Iface>, String> {
+    if let Some(i) = net::owner_of(ifaces, local).filter(|i| i.is_lan_like()) {
         return Ok(vec![i.clone()]);
     }
     let lan: Vec<Iface> = ifaces.iter().filter(|i| i.is_lan_like()).cloned().collect();
     if lan.is_empty() {
-        return Err("no LAN interface to announce on (see --list, then --iface NAME)".into());
+        return Err("this machine has no LAN interface (up, with multicast) to announce on".into());
     }
     Ok(lan)
 }
@@ -259,7 +223,6 @@ fn wait_for_device(devices: &TcpListener, page: &TcpStream) -> Result<(TcpStream
 }
 
 fn session(
-    opts: &Options,
     mut page: TcpStream,
     devices: &TcpListener,
     device_port: u16,
@@ -278,7 +241,7 @@ fn session(
     };
     let ifaces = net::interfaces().map_err(|e| format!("listing interfaces: {e}"))?;
     let local = page.local_addr().map_err(|e| e.to_string())?.ip();
-    let chosen = match choose(opts, &ifaces, local) {
+    let chosen = match choose(&ifaces, local) {
         Ok(c) => c,
         Err(e) => {
             let _ = page.write_all(&frame(b"SIWE", &e));
@@ -355,26 +318,11 @@ fn session(
 }
 
 fn main() {
-    let (opts, list) = parse_args();
+    let opts = parse_args();
     let ifaces = net::interfaces().unwrap_or_else(|e| {
         eprintln!("Can't list interfaces: {e}");
         std::process::exit(1)
     });
-    if list {
-        for i in &ifaces {
-            println!("{}", describe(i));
-        }
-        return;
-    }
-    for name in &opts.ifaces {
-        if !ifaces.iter().any(|i| &i.name == name) {
-            eprintln!("No interface named {name}. These are:");
-            for i in &ifaces {
-                eprintln!("  {}", describe(i));
-            }
-            std::process::exit(2)
-        }
-    }
 
     let pages = net::listen_patiently(opts.page_port, Duration::from_secs(60), |e| {
         say(format!(
@@ -414,24 +362,32 @@ fn main() {
     say(format!(
         "Sideinstall Web pairing helper (Rust {VERSION}, link version {LINK_VERSION})"
     ));
-    let (v4, v6) = page_addresses(&ifaces, opts.page_port);
-    if v4.is_empty() && v6.is_empty() {
+    let addrs = page_addresses(&ifaces, 3);
+    if addrs.is_empty() {
         say(format!(
             "Enter this machine's Wi-Fi/LAN address in the page (port {}).",
             opts.page_port
         ));
     } else {
+        let (v4, v6): (Vec<&IpAddr>, Vec<&IpAddr>) = addrs.iter().partition(|a| a.is_ipv4());
         if !v4.is_empty() {
+            let list: Vec<String> = v4.iter().map(|a| with_port(a, opts.page_port)).collect();
             say(format!(
                 "Enter this machine's address in the page: {}",
-                v4.join(" or ")
+                list.join(" or ")
             ));
         }
         if !v6.is_empty() {
-            say(format!(
-                "  or over IPv6: {}",
-                v6.into_iter().take(3).collect::<Vec<_>>().join(" or ")
-            ));
+            let list: Vec<String> = v6.iter().map(|a| with_port(a, opts.page_port)).collect();
+            say(format!("  or over IPv6: {}", list.join(" or ")));
+        }
+        // The QR code carries fewer IPv6 addresses, to stay small.
+        let in_qr = page_addresses(&ifaces, 2);
+        let link = qr::page_link(&opts.site, &in_qr, opts.page_port);
+        if let Some(code) = qr::render(&link, io::stdout().is_terminal()) {
+            say("Or scan this with the iPhone's camera to open the page with them filled in:");
+            print!("{code}");
+            say(link);
         }
     }
     say("Waiting for the page… (Ctrl+C to quit)");
@@ -449,7 +405,7 @@ fn main() {
             .map(|a| net::unmap(a.ip()).to_string())
             .unwrap_or_default();
         say(format!("Page connected from {from}."));
-        match session(&opts, page, &devices, device_port, &pending) {
+        match session(page, &devices, device_port, &pending) {
             Ok(()) => say("Pairing connection closed. Waiting for the page again."),
             Err(e) => say(format!("Session ended: {e}. Waiting for the page again.")),
         }
