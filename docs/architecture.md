@@ -159,7 +159,8 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
     - mDNS 封包自己產生，不送網頁給的那包：A／AAAA 放那張網卡的 IPv4 和最多 2 個 IPv6（網頁連進來的那個排第一），埠是真的聽到的埠（50890 被佔走時改用系統給的）。網頁給的那包只用來取服務名稱和 TXT。結束時（含 Ctrl+C）送 goodbye。
     - 啟動時印出 QR code：`https://sideinstall.github.io/#/devices?pair&helper=<IPv4>,<IPv6>…`（位址最多 2 個 IPv6，埠不是 50891 時才寫）。用 iPhone 的相機掃描就會在 Safari 打開配對頁，填好位址：經 Tailscale 時優先選 subnet route 涵蓋的位址，沒有就選 IPv6（出口節點會轉送它）；經 Wisp 時選 IPv4。其他位址列成按鈕可以換。`--site` 改 QR code 指向的網站。IPv6 太長、不好抄，這樣就不用抄；iOS 輸入框內建的「掃描文字」也能用，但十六進位容易認錯。
     - 每張網卡各送一次：IPv4 用 `IP_MULTICAST_IF`，IPv6 用網卡 index 送 ff02::fb，TTL／hop limit 255。
-    - 依賴只有 socket2、libc、qrcodegen、ctrlc。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
+    - Windows 版（2026-12-01）：`https://sideinstall.github.io/helper.exe`，下載後點兩下執行，不用開命令提示字元。網卡用 `GetAdaptersAddresses` 讀（up、多播、網卡類型、IPv6 位址的 DAD 狀態）；Hyper-V／WSL 的 vEthernet、VirtualBox、VMware、VPN 這類主機端的虛擬網卡不算區網，VM 自己的 Hyper-V 網卡算。Windows 分不出暫時和穩定的 IPv6，照系統的順序。點兩下開的視窗出錯時會等按 Enter 才關，關掉視窗也會送 goodbye。exe 沒有簽章，第一次執行 SmartScreen 會擋（「其他資訊 › 仍要執行」），Windows 防火牆也會問一次；Windows on ARM 用 x64 模擬執行。
+    - 依賴只有 socket2、qrcodegen、ctrlc，加上 libc（Linux、macOS）或 windows-sys（Windows）。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），Windows 版用 mingw-w64 交叉編譯（靜態 CRT，只依賴系統 DLL）。`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
   - 另外兩個版本放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），複製貼上就能用：
     - `pair-helper.sh`：POSIX sh 加 socat。給 Linux、橋接網路的 Linux VM、Android Termux、WSL1（WSL2 在 NAT 後面，不行）。用 socat 送出網頁產生的 mDNS 封包。
     - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。

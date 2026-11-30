@@ -6,7 +6,7 @@
 - 授權：MIT（2026-11-30）。網頁內 anisette 的模擬器模組因為 unicorn 是 GPLv2，放在另一個 repo。
 - Repo（GitHub 組織 `sideinstall`）：[SideInstall](https://github.com/sideinstall/SideInstall) 放原始碼（網頁、engine、工具、文件）；[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) 放建置好的網站（先在本機 `scripts/publish-site.sh` 建置、複製後 push，之後再改成 GitHub Actions）；[AnisetteEngine](https://github.com/sideinstall/AnisetteEngine) 放網頁內 anisette 模組（GPLv2，S5 暫停中）。2026-11-30 再加兩條：
   - [WISPProxy](https://github.com/sideinstall/WISPProxy)：通用的 Wisp proxy（模式 B），放在任何 iPhone 連得到、又能上網的網路上（家裡的 Linux、VM、VPS、tailnet）。原本在 SideInstall 的 `relay/` 都搬過去。
-  - mDNS relay（配對小幫手）沒有自己的 repo，必須跟 iPhone 在同一個 L2 網路。`pair-helper.sh` 和 `pair-helper.swift` 放在網站 repo；2026-12-01 加了 Rust 版（`tools/pair-helper`：用網頁連進來的網卡、過濾不能用的位址、印出 QR code），建好的執行檔由 `publish-site.sh` 放到網站的 `helper/`，網頁第 1 步改用它。iOS（rootshell）版不做。
+  - mDNS relay（配對小幫手）沒有自己的 repo，必須跟 iPhone 在同一個 L2 網路。`pair-helper.sh` 和 `pair-helper.swift` 放在網站 repo；2026-12-01 加了 Rust 版（`tools/pair-helper`：用網頁連進來的網卡、過濾不能用的位址、印出 QR code），建好的執行檔由 `publish-site.sh` 放到網站的 `helper/`，網頁第 1 步改用它；Windows 版是網站上的 `helper.exe`，點兩下執行。iOS（rootshell）版不做。
 - 網頁也做配對（「取得 pairing file」分頁，2026-11-30 決定，取代原本「網頁不做配對」的決定）：區網裡要有一台電腦或 VM 跑一行指令，負責廣播 mDNS 和轉送一條連線，其他都在網頁裡（[architecture.md](architecture.md) 第 5.4 節）。
 - 主要路線只依賴 Apple 內建 App 加 VPN 類 App。rootshell、iSH 這類會執行程式碼的 App 只當備案。
 - 連線方式：

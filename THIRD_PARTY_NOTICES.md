@@ -19,9 +19,13 @@ into this repository from other projects.
 The TLS trust store also includes `webpki-roots` (Mozilla's CA list, data under CDLA-Permissive-2.0).
 
 The pairing helper's binaries on the site (`helper/pair-helper-*`, built from
-`tools/pair-helper`) contain socket2, libc, qrcodegen, ctrlc, nix, bitflags and
-cfg-if (MIT, or MIT / Apache-2.0), plus block2, dispatch2 and objc2 on macOS
-(MIT; dispatch2 also Zlib). The Linux builds link musl libc statically (MIT).
+`tools/pair-helper`, and `helper.exe`) contain socket2, qrcodegen, ctrlc,
+bitflags and cfg-if (MIT, or MIT / Apache-2.0); libc and nix on Linux and
+macOS, plus block2, dispatch2 and objc2 on macOS (MIT; dispatch2 also Zlib);
+windows-sys on Windows (MIT / Apache-2.0). The Linux builds link musl libc
+statically (MIT). The Windows build links MinGW-w64's startup code (ZPL 2.1
+and other permissive licenses) and libgcc (GPL with the GCC Runtime Library
+Exception) statically, and uses the system's Universal CRT.
 
 Libraries used as dependencies, not copied, are credited in
 [docs/code-architecture.md](docs/code-architecture.md) section 12. They include

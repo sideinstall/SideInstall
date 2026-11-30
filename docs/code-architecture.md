@@ -320,7 +320,7 @@ sequenceDiagram
 | 前端 | Vite + TypeScript + Svelte 5 |
 | Rust → WASM | `wasm32-unknown-unknown`，用 wasm-bindgen；`wasm-pack build --target web` |
 | tailscale-web | 自己的 fork（`third_party/tailscale-web`，第 14 節的 C0），`scripts/build-tailscale.sh` 用 Go 編成 WASM，放在網站上 |
-| 配對小幫手 | `tools/pair-helper`（原生 Rust，不是 WASM）。`scripts/build-pair-helper.sh` 建 Linux x86_64／aarch64（musl 靜態，用 rust-lld 連結）和 macOS universal，路徑換掉、符號拿掉 |
+| 配對小幫手 | `tools/pair-helper`（原生 Rust，不是 WASM）。`scripts/build-pair-helper.sh` 建 Linux x86_64／aarch64（musl 靜態，用 rust-lld 連結）、macOS universal 和 Windows x86_64（mingw-w64），路徑換掉、符號拿掉。GitHub Actions 在三個平台跑它的測試 |
 | 開發橋接 | S1 用 `tools/dev-bridge/bridge.mjs`：每條 TCP 連線開一個 WebSocket，只綁 127.0.0.1，只放行命令列給的 IP 和 49152–65535。其他頁面的「開發用」連線方式改走 WISPProxy 的 `wispproxy --dev`（Wisp，跟模式 B 同一套程式） |
 | 測試 | `cargo test`（原生，用假裝置）；vitest；用 Playwright 的 WebKit 跑端對端測試（跟 Safari 接近，但不完全一樣） |
 | 部署 | 靜態網站（Cloudflare Pages 或 GitHub Pages）。公開的 Wisp 中繼放在子網域的 Cloudflare Worker |
@@ -365,7 +365,7 @@ sequenceDiagram
 | SideStore、SideStep | AGPL-3.0 | 只參考，不沿用程式碼 |
 | unicorn（網頁內 anisette 用） | GPLv2 | 做成獨立的選用模組，主程式不連結它（第 8 節；[sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine)） |
 | BariStore | MIT | `mdns.rs` 和小幫手的 `dns.rs` 參考它的 mDNS 封包格式，授權文字在 `THIRD_PARTY_NOTICES.md` |
-| socket2、libc、qrcodegen、ctrlc、nix、musl（配對小幫手的執行檔） | MIT／Apache-2.0 | 原生執行檔，Linux 版靜態連結 musl，列在 `THIRD_PARTY_NOTICES.md` |
+| socket2、libc、windows-sys、qrcodegen、ctrlc、nix、musl、MinGW-w64 執行環境（配對小幫手的執行檔） | MIT／Apache-2.0；MinGW-w64 的啟動程式碼是 ZPL-2.1 等寬鬆授權，libgcc 有 GCC Runtime Library Exception | 原生執行檔，Linux 版靜態連結 musl，列在 `THIRD_PARTY_NOTICES.md` |
 | Anisette.py | MIT | 網頁內 anisette 的參考實作 |
 | anisette-js | 沒有授權檔 | 只能參考，不沿用程式碼 |
 | Apple 的 `libCoreADI.so`、`libstoreservicescore.so` | Apple 專有 | 不放在我們的網站上；由使用者的瀏覽器直接從 Apple 下載 |

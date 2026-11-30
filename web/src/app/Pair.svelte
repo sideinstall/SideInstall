@@ -260,6 +260,10 @@
       </button>
     </div>
     <small class="muted">{t("pair.step1Hint")}</small>
+    <p class="windows">
+      {t("pair.windows")}<a class="mono" href={`${HELPERS}/helper.exe`}>sideinstall.github.io/helper.exe</a>
+      <br /><small class="muted">{t("pair.windowsHint")}</small>
+    </p>
     <details>
       <summary>{t("pair.otherTitle")}</summary>
       <p class="muted">{t("pair.shellHint")}</p>
@@ -409,6 +413,9 @@
     background: var(--bg);
   }
 
+  .windows {
+    margin: 4px 0 0;
+  }
   .from-link {
     display: flex;
     flex-wrap: wrap;

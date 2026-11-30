@@ -196,4 +196,5 @@ sh scripts/build-pair-helper.sh
 - 在本機試安裝腳本，不從網站下載：`SIW_HELPER_BASE=file://$PWD/target/pair-helper-dist sh tools/pair-helper/install.sh --version`。
 - QR code：小幫手啟動時印出的連結（QR code 下面那行）可以直接在瀏覽器打開，應該會打開「裝置 › 在這裡配對」、填好位址，並把其他位址列成按鈕。開發用網站加 `--site http://<Mac 的 IP>:5173/`。
 - Linux 版可以在 Docker 裡跑（要把 50890、50891 對應出來；容器裡的 mDNS 到不了實體網路，只能測連線那一段）。Docker Desktop 沒有分享專案所在的磁碟時（掛進去會是空資料夾），用 `docker create` 加 `docker cp` 把執行檔放進去。
+- Windows：這裡沒有 Windows 可以測，由 GitHub Actions（`.github/workflows/pair-helper.yml`）在 Linux、macOS、Windows（MSVC，和網站上 exe 用的 GNU 工具鏈）跑 `cargo test` 和 clippy。`tests/session.rs` 會啟動建好的執行檔，在 loopback 上走完一次：網頁的 hello、`SIWA`、iPhone 連進來、`SIWD`、兩個方向互傳資料。真的在 Windows 上點兩下、防火牆、SmartScreen 和多播到 iPhone，要在實機上測。本機要建 Windows 版得先裝 mingw-w64（`brew install mingw-w64`）。
 - 位址過濾：容器加 `--cap-add NET_ADMIN --sysctl net.ipv6.conf.default.disable_ipv6=0`，建兩張 dummy 網卡：一張 `multicast on`，加一個穩定的 IPv6、一個 `preferred_lft 0`（deprecated）的 IPv6 和一個 169.254 位址；另一張不開 multicast。小幫手只應該印出第一張的 IPv4 和穩定的 IPv6。2026-12-01 在 Debian 容器（x86_64 版）和 Mac 上測過。
