@@ -82,7 +82,7 @@
 
 ### M5 模式 B：Go 原型
 
-- [WISPProxy](https://github.com/sideinstall/WISPProxy)（Go、tsnet）。已寫好：Wisp v1／v2、設定檔白名單（tailnet 用 IP、網際網路用網域）、`--acme`、`--tailnet`、`--tls-cert`、反向代理後面、`--dev`、`/api/status`。還沒做：Wisp v2 的密碼驗證、HTTP API 的 peers 和 speedtest、設定連結和 QR code。
+- [WISPProxy](https://github.com/sideinstall/WISPProxy)（Go、tsnet）。已寫好：Wisp v1／v2、設定檔白名單（tailnet 用 IP、網際網路用網域）、`--acme`、`--tailnet`、`--tls-cert`、反向代理後面、`--dev`、`/api/status`、`/api/peers`（tailnet 節點，或用 mDNS 找區網裡的 Apple 裝置；網頁拿來填 iPhone 的 IP 選單）。還沒做：Wisp v2 的密碼驗證、speedtest、設定連結和 QR code。
 - relay 不含本專案專用的邏輯；Apple 主機清單只放在內建的 `sideinstall` 範本裡，用 build tag 控制。設定檔格式和 WISPProxy 裡的 Rust 版 `relay-config` 一樣。
 - **完成條件**：relay 跑在 Mac 或 VPS 上，iPhone 的 Safari 經由 relay 完成安裝，並量到直連時的速度。
 

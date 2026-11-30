@@ -196,7 +196,7 @@ export interface PeerList {
   note?: string;
 }
 
-/** The tailnet machine name ("iphone171"), not the node's own hostname (iOS says "localhost"). */
+/** The tailnet machine name ("iphone171", what the admin console shows), falling back to the node's own hostname. */
 export function nodeLabel(n: { hostName: string; dnsName: string }): string {
   return n.dnsName.replace(/\.$/, "").split(".")[0] || n.hostName;
 }

@@ -142,7 +142,7 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 在 iPhone 的 Safari 上開 https://sideinstall.github.io （或第 10 節的開發伺服器），iPhone 同時開著 Tailscale App。
 
 1. 「設定 › 連線」選 Tailscale。還沒登入過的話，網頁會先在背景準備（下載 tailscale-web、跟控制伺服器要登入網址），準備好之後只有一個「登入 Tailscale」按鈕，點了直接開登入頁；登入完回到原本的分頁。登入網址要等它準備好才開得了：晚於點擊才開的分頁會被當成彈出視窗擋掉，太早開的分頁又會讓 iPhone 上原本這一頁在背景被暫停、等不到網址。
-2. 連上之後選出口節點。清單顯示 tailnet 上的機器名稱（例如 `iphone171`）：iOS 的 Tailscale 讀不到裝置名稱，自己回報的 hostname 一律是 `localhost`，所以不用它。
+2. 連上之後選出口節點。清單顯示 tailnet 上的機器名稱（MagicDNS 名稱，例如 `iphone171`，跟管理後台一樣），不是節點自己回報的 hostname。
 3. 「中斷 Tailscale 連線」會停掉這個網頁的節點（換一個新的 engine Worker，因為 tailscale-web 沒有關閉的呼叫），登入資料保留；之後重新載入也不會自動連，直到再按「連上 Tailscale」。
 4. 「裝置」頁、匯入和「在這裡配對」的 IP 欄是選單：tailnet 上同類的節點（iPhone／iPad 是 `iOS`，Apple TV 是 `tvOS`，看裝置型號決定）列在前面，其他主機另一組，也可以自己輸入。位址是空的時候，預設填出口節點（如果它是同類的 Apple 裝置，也就是 iPhone 自己當出口節點的情況），否則填最可能的在線節點。選擇不會連線，按「連線測試」才會連。
 

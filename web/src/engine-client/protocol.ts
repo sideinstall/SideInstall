@@ -291,7 +291,7 @@ export interface TailscaleStatus extends TailscaleState {
   acceptRoutes?: boolean;
   /** `tailscale status`-style text. */
   text?: string;
-  /** hostName is what the node calls itself (iOS always says "localhost"); dnsName is its tailnet machine name. */
+  /** hostName is what the node calls itself; dnsName is its tailnet machine name (MagicDNS), shown in the UI. */
   exitNodes: { id: string; hostName: string; dnsName: string; tailscaleIP: string; online: boolean; active: boolean }[];
   /** The tailnet's other nodes (empty until Tailscale runs). */
   peers: NetworkPeer[];
