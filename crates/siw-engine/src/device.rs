@@ -292,8 +292,7 @@ impl DeviceSession {
         let inner = self.inner.clone();
         promise(async move {
             let mut s = inner.lock().await;
-            let mut mis = s.misagent().await?;
-            let all = step("list_profiles", "failed", SERVICE_SECS, mis.copy_all()).await?;
+            let all = copy_all_profiles(&mut s).await?;
             let out: Vec<Json> = all.iter().map(|p| profile_summary(p)).collect();
             Ok(JsValue::from_str(&Json::Array(out).to_string()))
         })
@@ -378,6 +377,178 @@ pub(crate) async fn install_profiles(s: &mut Inner, profiles: Vec<Vec<u8>>) -> R
         step("install_profile", "failed", SERVICE_SECS, mis.install(p)).await?;
     }
     Ok(())
+}
+
+/// The profile list may trickle in, but not for longer than this.
+const PROFILES_TOTAL_SECS: u64 = 5 * 60;
+/// Far beyond any real profile list: a length above it is a garbled reply.
+const MAX_PROFILES_REPLY: usize = 64 * 1024 * 1024;
+/// How often the log notes progress while a big list comes in.
+const PROFILES_LOG_EVERY: usize = 256 * 1024;
+
+/// misagent's CopyAll, sent and read here rather than through idevice so a
+/// slow or stuck answer says how far it got. The answer is every installed
+/// profile in one plist, so it can be far bigger than the app list's
+/// batches: the limit is on silence (SERVICE_SECS without a byte), and the
+/// whole list gets PROFILES_TOTAL_SECS.
+async fn copy_all_profiles(s: &mut Inner) -> Result<Vec<Vec<u8>>, JsValue> {
+    let mis = s.misagent().await?;
+    let mut sock = mis
+        .idevice
+        .get_socket()
+        .ok_or_else(|| step_error("misagent", "failed", "no connection after check-in"))?;
+
+    step("list_profiles", "failed", SERVICE_SECS, async {
+        sock.write_all(&copy_all_request()).await?;
+        sock.flush().await
+    })
+    .await?;
+    tracing::info!("misagent: CopyAll sent");
+
+    let progress = Progress::default();
+    let reply = match timeout(
+        Duration::from_secs(PROFILES_TOTAL_SECS),
+        read_reply(&mut sock, Duration::from_secs(SERVICE_SECS), &progress),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => Err(ReplyError::TooSlow),
+    };
+    let body = reply.map_err(|e| {
+        let text = e.describe(&progress);
+        tracing::warn!("misagent: {text}");
+        step_error("list_profiles", e.code(), text)
+    })?;
+    tracing::info!("misagent: CopyAll answer complete, {} bytes", body.len());
+    profiles_from_reply(&body).map_err(|e| step_error("list_profiles", "bad_answer", e))
+}
+
+/// The CopyAll request as misagent reads it: a big-endian length, then XML.
+fn copy_all_request() -> Vec<u8> {
+    let mut req = plist::Dictionary::new();
+    req.insert("MessageType".into(), "CopyAll".into());
+    req.insert("ProfileType".into(), "Provisioning".into());
+    let mut xml = Vec::new();
+    // Writing a two-string dictionary to memory can't fail.
+    let _ = plist::Value::Dictionary(req).to_writer_xml(&mut xml);
+    [(xml.len() as u32).to_be_bytes().as_slice(), &xml].concat()
+}
+
+/// Bytes of the answer so far, and its length once the first 4 bytes said.
+#[derive(Default)]
+struct Progress {
+    got: std::cell::Cell<usize>,
+    total: std::cell::Cell<Option<usize>>,
+}
+
+#[derive(Debug, PartialEq)]
+enum ReplyError {
+    /// Nothing came for the idle limit.
+    Silent,
+    /// misagent hung up.
+    Closed,
+    /// Still coming after PROFILES_TOTAL_SECS.
+    TooSlow,
+    TooBig(usize),
+    Io(String),
+}
+
+impl ReplyError {
+    fn code(&self) -> &'static str {
+        match self {
+            ReplyError::Silent | ReplyError::TooSlow => "timeout",
+            ReplyError::Closed => "closed",
+            ReplyError::TooBig(_) => "bad_answer",
+            ReplyError::Io(_) => "failed",
+        }
+    }
+
+    /// For the person (and whoever they send it to): what happened, and how
+    /// much of the answer had come, which tells a silent misagent from a
+    /// connection that stalled partway.
+    fn describe(&self, p: &Progress) -> String {
+        let got = p.got.get();
+        let so_far = match p.total.get() {
+            _ if got == 0 => "misagent sent nothing back".to_string(),
+            None => format!("misagent sent {got} bytes, not yet its length"),
+            Some(total) => format!("{} of {} bytes of the profile list came", got.saturating_sub(4), total),
+        };
+        match self {
+            ReplyError::Silent => format!("no data for {SERVICE_SECS} s: {so_far}"),
+            ReplyError::Closed => format!("misagent closed the connection: {so_far}"),
+            ReplyError::TooSlow => format!("not finished after {} min: {so_far}", PROFILES_TOTAL_SECS / 60),
+            ReplyError::TooBig(n) => format!("misagent says its answer is {n} bytes; that can't be right"),
+            ReplyError::Io(e) => format!("{e}: {so_far}"),
+        }
+    }
+}
+
+/// One length-prefixed plist, read with an idle limit rather than a total
+/// one, counting what arrives in `progress`.
+async fn read_reply<S: tokio::io::AsyncRead + Unpin>(
+    sock: &mut S,
+    idle: Duration,
+    progress: &Progress,
+) -> Result<Vec<u8>, ReplyError> {
+    let mut head = [0u8; 4];
+    let mut filled = 0;
+    while filled < head.len() {
+        filled += read_some(sock, &mut head[filled..], idle, progress).await?;
+    }
+    let total = u32::from_be_bytes(head) as usize;
+    if total > MAX_PROFILES_REPLY {
+        return Err(ReplyError::TooBig(total));
+    }
+    progress.total.set(Some(total));
+    tracing::info!("misagent: answering with {total} bytes");
+
+    let mut body = vec![0u8; total];
+    let mut filled = 0;
+    let mut logged = 0;
+    while filled < total {
+        filled += read_some(sock, &mut body[filled..], idle, progress).await?;
+        if filled - logged >= PROFILES_LOG_EVERY {
+            tracing::info!("misagent: {filled} of {total} bytes");
+            logged = filled;
+        }
+    }
+    Ok(body)
+}
+
+async fn read_some<S: tokio::io::AsyncRead + Unpin>(
+    sock: &mut S,
+    buf: &mut [u8],
+    idle: Duration,
+    progress: &Progress,
+) -> Result<usize, ReplyError> {
+    match timeout(idle, sock.read(buf)).await {
+        Ok(Ok(0)) => Err(ReplyError::Closed),
+        Ok(Ok(n)) => {
+            progress.got.set(progress.got.get() + n);
+            Ok(n)
+        }
+        Ok(Err(e)) => Err(ReplyError::Io(e.to_string())),
+        Err(_) => Err(ReplyError::Silent),
+    }
+}
+
+/// The profiles in a CopyAll answer, or why there are none.
+fn profiles_from_reply(body: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let reply: plist::Dictionary = plist::from_bytes(body).map_err(|e| format!("not a plist: {e}"))?;
+    if let Some(err) = reply.get("Error").or_else(|| reply.get("ErrorString")) {
+        return Err(format!("misagent: {err:?}"));
+    }
+    match reply.get("Payload").and_then(|p| p.as_array()) {
+        Some(list) => list
+            .iter()
+            .map(|p| p.as_data().map(<[u8]>::to_vec).ok_or_else(|| "a list entry isn't a profile".to_string()))
+            .collect(),
+        None => {
+            let status = reply.get("Status").and_then(|s| s.as_signed_integer());
+            Err(format!("no profile list in the answer (Status {status:?})"))
+        }
+    }
 }
 
 /// What a knock on one port found.
@@ -489,5 +660,85 @@ mod tests {
         assert_eq!(s["teamName"], "Team");
         assert_eq!(s["applicationIdentifier"], "ABCDE12345.com.example.app.ABCDE12345");
         assert_eq!(s["certSerials"], json!([serial]));
+    }
+
+    /// A CopyAll answer as misagent frames it.
+    fn copy_all_answer(profiles: &[Vec<u8>]) -> Vec<u8> {
+        let mut d = plist::Dictionary::new();
+        d.insert("Payload".into(), plist::Value::Array(profiles.iter().cloned().map(plist::Value::Data).collect()));
+        d.insert("Status".into(), plist::Value::Integer(0.into()));
+        let mut xml = vec![];
+        plist::to_writer_xml(&mut xml, &plist::Value::Dictionary(d)).unwrap();
+        [(xml.len() as u32).to_be_bytes().as_slice(), &xml].concat()
+    }
+
+    #[test]
+    fn the_request_is_a_framed_copy_all() {
+        let req = copy_all_request();
+        let len = u32::from_be_bytes(req[..4].try_into().unwrap()) as usize;
+        assert_eq!(len, req.len() - 4);
+        let d: plist::Dictionary = plist::from_bytes(&req[4..]).unwrap();
+        assert_eq!(d.get("MessageType").and_then(|v| v.as_string()), Some("CopyAll"));
+        assert_eq!(d.get("ProfileType").and_then(|v| v.as_string()), Some("Provisioning"));
+    }
+
+    #[tokio::test]
+    async fn a_list_that_trickles_in_is_read_whole() {
+        let profiles = vec![vec![1u8; 3000], vec![2u8; 10]];
+        let wire = copy_all_answer(&profiles);
+        let size = wire.len();
+        let (mut ours, mut theirs) = tokio::io::duplex(64);
+        let sender = async move {
+            for chunk in wire.chunks(700) {
+                theirs.write_all(chunk).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            theirs
+        };
+        let progress = Progress::default();
+        // Slower than the idle limit in all, but never silent for that long.
+        let (body, _theirs) = tokio::join!(read_reply(&mut ours, Duration::from_millis(200), &progress), sender);
+        assert_eq!(profiles_from_reply(&body.unwrap()).unwrap(), profiles);
+        assert_eq!(progress.got.get(), size);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_list_says_how_far_it_got() {
+        let wire = copy_all_answer(&[vec![7u8; 5000]]);
+        let (mut ours, mut theirs) = tokio::io::duplex(1 << 16);
+        theirs.write_all(&wire[..1004]).await.unwrap();
+        let progress = Progress::default();
+        let err = read_reply(&mut ours, Duration::from_millis(100), &progress).await.unwrap_err();
+        assert_eq!(err, ReplyError::Silent);
+        let text = err.describe(&progress);
+        assert!(text.contains(&format!("1000 of {} bytes", wire.len() - 4)), "{text}");
+    }
+
+    #[tokio::test]
+    async fn silence_and_hanging_up_are_told_apart() {
+        let (mut ours, _theirs) = tokio::io::duplex(64);
+        let progress = Progress::default();
+        let err = read_reply(&mut ours, Duration::from_millis(50), &progress).await.unwrap_err();
+        assert_eq!(err, ReplyError::Silent);
+        assert!(err.describe(&progress).contains("sent nothing back"));
+
+        let (mut ours, mut theirs) = tokio::io::duplex(64);
+        theirs.write_all(&[0, 0]).await.unwrap();
+        drop(theirs);
+        let progress = Progress::default();
+        let err = read_reply(&mut ours, Duration::from_millis(50), &progress).await.unwrap_err();
+        assert_eq!(err, ReplyError::Closed);
+        assert!(err.describe(&progress).contains("2 bytes, not yet its length"));
+    }
+
+    #[test]
+    fn an_answer_without_profiles_says_why() {
+        let mut d = plist::Dictionary::new();
+        d.insert("Status".into(), plist::Value::Integer(0xe800_0001u32.into()));
+        let mut xml = vec![];
+        plist::to_writer_xml(&mut xml, &plist::Value::Dictionary(d)).unwrap();
+        let err = profiles_from_reply(&xml).unwrap_err();
+        assert!(err.contains("no profile list"), "{err}");
+        assert!(profiles_from_reply(b"garbage").unwrap_err().starts_with("not a plist"));
     }
 }

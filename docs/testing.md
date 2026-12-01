@@ -63,6 +63,12 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
 
 - iPhone 的「設定 › Safari › 進階」打開「網頁檢閱器」。
 - 從 Mac Safari 的「開發」選單檢查 iPhone 上的網頁，加到主畫面的 App 也可以。
+- 引擎的日誌以 `[engine]` 開頭印在主控台（debug 等級）。日誌不含 pairing file 和金鑰（`logging.rs`）。
+- 讀描述檔（`list_profiles`）失敗時，錯誤會寫 misagent 回了多少：
+  - 「misagent sent nothing back」：iPhone 沒回應 CopyAll，問題在 misagent，不在連線。
+  - 「N of M bytes」：回覆傳到一半斷了或停了，問題在連線（轉送、Tailscale、使用者空間 TCP）。
+  - 日誌會記下回覆大小，大回覆每 256 KB 記一次進度。
+  - 每 20 秒內只要有資料進來就繼續等，最多等 5 分鐘。
 
 ## 8. CI 不需要裝置
 

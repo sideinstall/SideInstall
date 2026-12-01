@@ -107,6 +107,9 @@ class Engine {
       if (msg.type === "progress" || msg.type === "pairing" || msg.type === "net") this.activityAt = Date.now();
       switch (msg.type) {
         case "log":
+          // Also to the console, for Safari's Web Inspector on a real
+          // iPhone. The engine keeps secrets out of its log (logging.rs).
+          console.debug(`[engine] ${msg.line}`);
           for (const fn of this.logListeners) fn(msg.line);
           return;
         case "pairing":
