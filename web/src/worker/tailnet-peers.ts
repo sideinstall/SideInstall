@@ -151,3 +151,50 @@ export function routeFor(ip: string, routes: SubnetRoute[]): SubnetRoute | null 
   }
   return best;
 }
+
+// --- can a dial go anywhere? ---------------------------------------------------------
+
+/** Tailscale's IPv6 ULA, fd7a:115c:a1e0::/48. */
+function isTailnetIPv6(ip: string): boolean {
+  return /^fd7a:115c:a1e0:/i.test(ip);
+}
+
+/**
+ * Why a dial to `host` can't get anywhere right now, or null: the tailnet
+ * node it needs (the node with that address, the subnet router, or the exit
+ * node) is offline or missing, or there's no exit node for an address
+ * outside the tailnet. Checked before dialing, so a connection the user
+ * forgot to turn on (Tailscale on the iPhone that is the exit node, say)
+ * fails at once instead of after the dial timeout. Online states are only
+ * trusted when the control server reports them (some node is online).
+ */
+export function routeProblem(
+  host: string,
+  peers: PeerInfo[],
+  routes: SubnetRoute[],
+  exit: { id: string; nodes: Array<{ id: string; dnsName: string; hostName: string; online: boolean }> },
+): string | null {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  const knowsOnline = peers.some((p) => p.online) || exit.nodes.some((n) => n.online);
+  const offline = (online: boolean) => knowsOnline && !online;
+  const tailnetAddress = isTailnetIPv4(h) || isTailnetIPv6(h);
+  const byAddress = peers.find((p) => p.ips.some((ip) => ip.toLowerCase() === h));
+  const magicDns = h.endsWith(".ts.net") || h.endsWith(".ts.net.") || !h.includes(".") && !h.includes(":");
+  const byName = magicDns ? peers.find((p) => shortName(p.dnsName).toLowerCase() === h.split(".")[0]) : undefined;
+  const peer = byAddress ?? byName;
+  if (tailnetAddress || peer) {
+    if (!peer) return `no node on the tailnet has the address ${host}`;
+    return offline(peer.online) ? `${shortName(peer.dnsName) || peer.hostName} is offline on the tailnet` : null;
+  }
+  const subnet = routeFor(h, routes);
+  if (subnet) {
+    const router = peers.find((p) => shortName(p.dnsName) === subnet.via);
+    return router && offline(router.online) ? `the subnet router ${subnet.via} is offline` : null;
+  }
+  if (!exit.id) return `nothing on the tailnet routes to ${host}: pick an exit node in Settings › Connection`;
+  const node = exit.nodes.find((n) => n.id === exit.id);
+  if (node && offline(node.online)) {
+    return `the exit node ${shortName(node.dnsName) || node.hostName} is offline: is Tailscale on on that device?`;
+  }
+  return null;
+}

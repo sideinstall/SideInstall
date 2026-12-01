@@ -74,6 +74,7 @@ L3 的細節（WireGuard、TCP/IP 堆疊）都藏在後端裡面，網頁其他�
 
 斷線時要回錯誤，不能讓操作一直等（2026-12-01）：
 
+- 撥號前先看路通不通：目的地是 tailnet 節點時，那個節點要在線上；在 subnet route 裡時，subnet router 要在線上；其他（網際網路、出口節點那一側的區網）要有出口節點，而且它在線上。不通就立刻失敗並說明（例如「出口節點 iphone 離線：那台的 Tailscale 有開嗎？」），不用等 15 秒的撥號逾時。只有控制伺服器有回報上線狀態時才這樣判斷（`worker/tailnet-peers.ts` 的 `routeProblem`）。
 - tailscale-web：Go 程式停了（panic 之類），或節點的狀態離開 Running（NeedsLogin、Stopped 等立刻；重連中的 Starting 等 20 秒），所有經 tailnet 的連線和進行中的撥號立刻失敗，錯誤寫明「Tailscale disconnected…到設定 › 連線重新連線」；恢復前的撥號也直接失敗。一次寫入 60 秒都送不出去，就當成連線斷了。
 - Wisp：WebSocket 關掉時本來就會讓所有 stream 失敗。
 - 頁面：會自己結束的操作（裝置、Apple、下載、安裝、續簽、網路除錯）超過 20 秒沒有任何進度，就顯示提示和「取消」（`app/StallBanner.svelte`）。取消會讓 Worker 裡所有網路連線立刻失敗（`cancelNetwork`）；3 秒後還沒結束，就重開 engine Worker，再送一次連線設定（Tailscale 用存好的節點狀態自己重連）。配對、登入、Tailscale 登入這些在等使用者的操作不算。
@@ -197,7 +198,7 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 ## 6. Apple 帳號與簽署
 
 - **登入**：GSA SRP 加上雙重認證。工作階段存進 vault，使用者選了 pairing file 和憑證就能直接用，不必每次重新登入。
-- **多個 Apple ID**（2026-12-01，像 iLoader）：在「裝置」頁的「Apple ID」清單加入、切換、登出。安裝用「使用中」的那個，續簽用當初安裝那個 App 的帳號。新帳號登入時沿用目前的 anisette 身分，就像同一台 Mac 登入好幾個 Apple ID。
+- **多個 Apple ID**（2026-12-01，像 iLoader）：在「裝置」頁的「Apple ID」清單加入、選預設、登出；每支裝置的卡片上可以選用哪個 Apple ID 簽署，沒選的用預設。續簽用當初安裝那個 App 的帳號。新帳號登入時沿用目前的 anisette 身分，就像同一台 Mac 登入好幾個 Apple ID。
 - **anisette**：Apple 登入時要附上的裝置證明（`X-Apple-I-MD`、`X-Apple-I-MD-M` 等標頭），只有 Apple 自己的程式算得出來。
   - 網頁不能直接跑 Apple 的程式。M1 先向 anisette v3 伺服器取得，預設用公開的，設定裡可以改成自架的。
   - 設定 › Anisette 有兩個選項：「anisette 伺服器」填網址；「在本機算」填 Apple 函式庫的來源（預設是 Apple 自己的 APK）和模擬器的網址（預設是本站提供的版本）。

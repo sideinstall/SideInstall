@@ -47,6 +47,8 @@ export interface DeviceRecord {
   /** iOS 27.2+ wants one RemoteXPC host UUID per host install. */
   hostUuid: string;
   addedAt: string;
+  /** Email of the Apple ID that signs installs to it; none = the default one. */
+  appleId?: string;
 }
 
 export interface CertificateRecord {

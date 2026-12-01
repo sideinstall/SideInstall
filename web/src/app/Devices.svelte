@@ -8,7 +8,7 @@
   import { app, saveState } from "../state/app-state.svelte";
   import { pairingBytesFromText } from "../state/pairing-text";
   import type { DeviceRecord } from "../state/types";
-  import { connectDevice, importPairingFile, removeDevice } from "./actions";
+  import { connectDevice, currentApple, importPairingFile, removeDevice, setDeviceApple } from "./actions";
   import AppleIds from "./AppleIds.svelte";
   import HostPicker from "./HostPicker.svelte";
   import Pair from "./Pair.svelte";
@@ -122,6 +122,18 @@
             disabled={testing !== null}
             onchange={(h) => setHost(d, h)}
           />
+          {#if (s?.appleAccounts.length ?? 0) > 0}
+            {@const fallback = currentApple()}
+            <label class="apple-pick">
+              <span>{t("devices.appleId")}</span>
+              <select value={d.appleId && s?.appleAccounts.some((a) => a.email === d.appleId) ? d.appleId : ""} onchange={(e) => setDeviceApple(d, (e.currentTarget as HTMLSelectElement).value)}>
+                <option value="">{t("devices.appleDefault", { email: fallback?.email ?? "?" })}</option>
+                {#each s?.appleAccounts ?? [] as a (a.email)}
+                  <option value={a.email}>{a.name ? `${a.name} (${a.email})` : a.email}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
           {#if infos[d.id]}
             <p class="ok">
               {t("devices.connected", {
@@ -300,5 +312,25 @@
 
   .bad {
     color: var(--danger);
+  }
+
+  .apple-pick {
+    display: grid;
+    gap: 6px;
+  }
+
+  .apple-pick > span {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  .apple-pick select {
+    width: 100%;
+    min-height: var(--tap);
+    padding: 0 12px;
+    border: 1px solid var(--separator);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
   }
 </style>

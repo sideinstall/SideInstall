@@ -165,6 +165,7 @@ export function sanitizeDevice(x: unknown, w: Warnings): DeviceRecord | null {
     pairingPort: int(x.pairingPort, 49152, 1, 65535),
     pairingFile: str(x.pairingFile),
     hostAltIrk: optStr(x.hostAltIrk),
+    appleId: optStr(x.appleId),
     hostUuid: str(x.hostUuid),
     addedAt: str(x.addedAt),
   } as DeviceRecord;

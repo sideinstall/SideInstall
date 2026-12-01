@@ -7,7 +7,7 @@
   import { href } from "../lib/routes";
   import { app } from "../state/app-state.svelte";
   import type { AppRecord, IpaOrigin } from "../state/types";
-  import { connectionReady, currentApple, currentDevice, downloadIpa, inspectIpa, installIpa } from "./actions";
+  import { appleForDevice, connectionReady, currentDevice, downloadIpa, inspectIpa, installIpa } from "./actions";
 
   /** Above this, warn: Safari on iPhone may run out of memory signing it in one piece. */
   const LARGE = 300 * 1024 * 1024;
@@ -32,7 +32,7 @@
 
   const s = $derived(app.state);
   const device = $derived(s ? currentDevice() : null);
-  const apple = $derived(s ? currentApple() : null);
+  const apple = $derived(s ? appleForDevice(device) : null);
   const ready = $derived(!!s && connectionReady() && !!device && !!apple);
   const extensions = $derived(info ? info.bundles.filter((b) => b.kind === "app_extension") : []);
 
@@ -167,7 +167,7 @@
       {#if apple}
         <p class="muted small">
           {t("install.signWith", { email: apple.email })}
-          {#if (s?.appleAccounts.length ?? 0) > 1}<a href={`${href("devices")}?apple`}>{t("install.changeApple")}</a>{/if}
+          {#if (s?.appleAccounts.length ?? 0) > 1}<a href={href("devices")}>{t("install.changeApple")}</a>{/if}
         </p>
       {/if}
       {#if apple?.freeAccount}

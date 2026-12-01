@@ -24,7 +24,7 @@
 import type { JsDialer, JsSocket } from "../engine-pkg/siw_engine";
 import type { NetworkPeer, SubnetRoute } from "../engine-client/protocol";
 import { openKv, type KvStore } from "../state/idb";
-import { peersFromInfo, subnetRoutes } from "./tailnet-peers";
+import { peersFromInfo, routeProblem, subnetRoutes } from "./tailnet-peers";
 import type { Connection, ExitNode, PingResult, ProbeResult, StorageAdapter } from "./tsweb";
 
 export type { ExitNode, PingResult, ProbeResult, StorageAdapter };
@@ -438,6 +438,17 @@ export function tailscaleDialer(opts: { timeoutMs?: number } = {}): JsDialer {
       } catch (e) {
         return Promise.reject(e);
       }
+      // Fail now, not after the timeout, when the node the dial needs is off.
+      let problem: string | null = null;
+      try {
+        problem = routeProblem(host, net.peers(), subnetRoutes(net.getRoutes()), {
+          id: net.getPrefs().exitNodeId,
+          nodes: net.listExitNodes(),
+        });
+      } catch {
+        // Can't tell: just dial.
+      }
+      if (problem) return Promise.reject(dialError("unreachable", `${addr}: ${problem}`));
       return new Promise<JsSocket>((resolve, reject) => {
         let settled = false;
         const giveUp = (e: Error) => {

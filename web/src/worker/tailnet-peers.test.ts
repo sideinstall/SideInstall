@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelFamily, osFamily, peersFromInfo, pickList, routeFor, subnetRoutes, suggestHost } from "./tailnet-peers";
+import { modelFamily, osFamily, peersFromInfo, pickList, routeFor, routeProblem, subnetRoutes, suggestHost } from "./tailnet-peers";
 import type { PeerInfo } from "./tsweb";
 
 const info = (p: Partial<PeerInfo> & { dnsName: string; ips: string[] }): PeerInfo => ({
@@ -143,5 +143,52 @@ describe("subnetRoutes and routeFor", () => {
     expect(routeFor("192.168.1.20", routes)).toEqual({ prefix: "192.168.1.0/24", via: "vm" });
     expect(routeFor("192.168.2.1", routes)).toBeNull();
     expect(routeFor("not an ip", routes)).toBeNull();
+  });
+});
+
+describe("routeProblem", () => {
+  const node = (name: string, ip: string, online: boolean, id = name): PeerInfo => ({
+    id,
+    hostName: name,
+    dnsName: `${name}.tail1234.ts.net.`,
+    os: "linux",
+    ips: [ip, `fd7a:115c:a1e0::${ip.split(".")[3]}`],
+    primaryRoutes: [],
+    online,
+    active: false,
+    exitNode: false,
+    exitNodeOption: false,
+    curAddr: "",
+    relay: "",
+  });
+  const iphone = node("iphone", "100.64.0.2", false, "nIPHONE");
+  const vm = node("vm", "100.64.0.3", true);
+  const peers = [iphone, vm];
+  const routes = [{ prefix: "192.168.1.0/24", via: "vm" }];
+  const exitOff = { id: "nIPHONE", nodes: [{ id: "nIPHONE", dnsName: iphone.dnsName, hostName: "iphone", online: false }] };
+  const exitOn = { id: "nIPHONE", nodes: [{ ...exitOff.nodes[0], online: true }] };
+
+  it("says why a dial can't get anywhere", () => {
+    // The exit node (the iPhone's Tailscale) is off: the internet and its LAN aren't reachable.
+    expect(routeProblem("gsa.apple.com", peers, routes, exitOff)).toMatch(/exit node iphone is offline/);
+    expect(routeProblem("10.0.0.9", peers, routes, exitOff)).toMatch(/exit node iphone is offline/);
+    // A tailnet node that's off, by address or by name.
+    expect(routeProblem("100.64.0.2", peers, routes, exitOn)).toMatch(/iphone is offline/);
+    expect(routeProblem("fd7a:115c:a1e0::2", peers, routes, exitOn)).toMatch(/iphone is offline/);
+    expect(routeProblem("iphone.tail1234.ts.net", peers, routes, exitOn)).toMatch(/iphone is offline/);
+    expect(routeProblem("100.64.0.99", peers, routes, exitOn)).toMatch(/no node on the tailnet/);
+    // No exit node at all.
+    expect(routeProblem("gsa.apple.com", peers, routes, { id: "", nodes: [] })).toMatch(/pick an exit node/);
+  });
+
+  it("lets dials through when the way is up", () => {
+    expect(routeProblem("gsa.apple.com", peers, routes, exitOn)).toBeNull();
+    expect(routeProblem("100.64.0.3", peers, routes, exitOff)).toBeNull();
+    // A subnet route whose router is online, even with the exit node off.
+    expect(routeProblem("192.168.1.20", peers, routes, exitOff)).toBeNull();
+    // Online states unknown (the control server doesn't report them): don't guess.
+    const unknown = peers.map((p) => ({ ...p, online: false }));
+    expect(routeProblem("100.64.0.3", unknown, routes, { ...exitOff })).toBeNull();
+    expect(routeProblem("gsa.apple.com", unknown, routes, exitOff)).toBeNull();
   });
 });

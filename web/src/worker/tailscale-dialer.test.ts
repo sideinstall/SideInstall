@@ -134,9 +134,9 @@ describe("tailscale-dialer", () => {
 
   it("dials (IPv6 in brackets), reads in order and ends reads on close", async () => {
     fake.dialBehavior = "ok";
-    const sock = await ts.tailscaleDialer().dial("fd7a::1", 49152);
+    const sock = await ts.tailscaleDialer().dial("fd7a:115c:a1e0::2", 49152);
     const conn = fake.conns.at(-1)!;
-    expect(conn.addr).toBe("[fd7a::1]:49152");
+    expect(conn.addr).toBe("[fd7a:115c:a1e0::2]:49152");
     conn.emit(new Uint8Array([1, 2]));
     expect(await sock.read()).toEqual(new Uint8Array([1, 2]));
     const pending = sock.read();
@@ -180,6 +180,12 @@ describe("tailscale-dialer", () => {
       code: "timeout",
     });
     fake.dialBehavior = "ok";
+  });
+
+  it("fails at once when nothing routes to the address", async () => {
+    // No exit node in this tailnet: the internet isn't reachable.
+    await expect(ts.tailscaleDialer().dial("gsa.apple.com", 443)).rejects.toMatchObject({ code: "unreachable" });
+    await expect(ts.tailscaleDialer().dial("gsa.apple.com", 443)).rejects.toThrow(/pick an exit node/);
   });
 
   it("cancels: open connections and dials in flight fail at once", async () => {

@@ -265,7 +265,19 @@ export function appleAccount(email: string): AppleRecord | null {
   return state().appleAccounts.find((a) => sameAppleId(a.email, email)) ?? null;
 }
 
-/** The Apple ID new installs use (Devices › Apple ID), or null when there's none. */
+/** The Apple ID that signs installs to `device`: its own choice, else the default one. */
+export function appleForDevice(device: DeviceRecord | null): AppleRecord | null {
+  return (device?.appleId ? appleAccount(device.appleId) : null) ?? currentApple();
+}
+
+/** Picks the Apple ID for one device ("" = the default one). */
+export async function setDeviceApple(device: DeviceRecord, email: string) {
+  if (email) device.appleId = email;
+  else delete device.appleId;
+  await saveState();
+}
+
+/** The default Apple ID (Devices › Apple ID), for devices without their own; null when there's none. */
 export function currentApple(): AppleRecord | null {
   const s = state();
   return (s.currentAppleId ? appleAccount(s.currentAppleId) : null) ?? s.appleAccounts[0] ?? null;
@@ -412,19 +424,19 @@ export interface InstallOptions {
   revokeSerial?: string | null;
 }
 
-/** Installs `ipa` on the current device with the current Apple ID (or `apple`) and records it. */
+/** Installs `ipa` on the current device, signed with its Apple ID (or `account`), and records it. */
 export async function installIpa(
   ipa: Uint8Array,
   origin: IpaOrigin,
   options: InstallOptions,
   onProgress: (e: ProgressEvent) => void,
-  account: AppleRecord | null = currentApple(),
+  account?: AppleRecord,
 ): Promise<AppRecord> {
   const s = state();
   const device = currentDevice();
   if (!device) throw new Error("No device: add one on the Devices page.");
-  if (!account) throw new Error("No Apple ID: add one on the Devices page.");
-  const apple = account;
+  const apple = account ?? appleForDevice(device);
+  if (!apple) throw new Error("No Apple ID: add one on the Devices page.");
   await connectDevice(device);
 
   const info = await inspectIpa(ipa);
@@ -514,8 +526,8 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
   const s = state();
   const device = s.devices.find((d) => d.id === a.deviceId);
   if (!device) throw new Error("That app's device was removed.");
-  // The Apple ID that signed it (older records: the current one).
-  const apple = a.appleId ? appleAccount(a.appleId) : currentApple();
+  // The Apple ID that signed it (older records: the device's).
+  const apple = a.appleId ? appleAccount(a.appleId) : appleForDevice(device);
   if (!apple) {
     throw new Error(
       a.appleId
