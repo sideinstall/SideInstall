@@ -10,6 +10,7 @@
   import type { PairResult, PairingEvent } from "../engine-client/protocol";
   import { helperLinkAddresses, helperLinkOffer, pickHelper, type RtcOffer } from "../lib/helper-link";
   import { openHelperChannel } from "../lib/helper-rtc";
+  import { SITE_URL } from "../lib/site";
   import { formatHostPort, parseHostPort, type HostPort } from "../lib/host-port";
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
@@ -69,8 +70,8 @@
   let video = $state<HTMLVideoElement>();
   let board: PipBoard | undefined;
 
-  // The helpers live on the website (sideinstall/sideinstall.github.io), whatever origin this page is on.
-  const HELPERS = "https://sideinstall.github.io";
+  // The helper's installer and Swift version are on this site (scripts/publish-site.sh).
+  const HELPERS = SITE_URL.replace(/\/$/, "");
   const command = `curl -fsSL ${HELPERS}/helper.sh | sh`;
   const swiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
   // Binaries are PairingHelper's release assets; helper.sh downloads them.

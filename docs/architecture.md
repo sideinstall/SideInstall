@@ -173,7 +173,7 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
     2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。Rust 版每 2 秒廣播一次；Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
     3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
   - 兩個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；Rust 的 Linux aarch64 版在 Debian 容器裡跑到 M4。Rust 版在 Termux（Android 的 musl 靜態執行檔、列網卡）和 WSL1 上還沒測過。
-  - 協定（第 1 版，`pair_host.rs` 開頭有格式）：網頁連上後先送 `SIWH`、版本、網卡 IPv4、announce 和 goodbye 兩包 mDNS；小幫手開始廣播時回 `SIWA` 加版本字串（Swift 版是 `1`，Rust 版是 `rust 0.1.0`），iPhone 連進來時回 `SIWD` 加 iPhone 的 IP，之後原樣互轉，出錯回 `SIWE` 加訊息。Rust 版不用網頁給的網卡 IPv4。
+  - 協定（第 1 版，`pair_host.rs` 開頭有格式）：網頁連上後先送 `SIWH`、版本、網卡 IPv4、announce 和 goodbye 兩包 mDNS；小幫手開始廣播時回 `SIWA` 加版本字串（Swift 版是 `1`，Rust 版是 `rust <版本>`），iPhone 連進來時回 `SIWD` 加 iPhone 的 IP，之後原樣互轉，出錯回 `SIWE` 加訊息。Rust 版不用網頁給的網卡 IPv4。
 - **網頁連到小幫手**：掃 QR code 開的頁面經 WebRTC 直接在區網連（上面）。輸入位址時經由 Dialer：模式 A 是 tailscale-web 加上區網裡的子網路由；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。兩種都是可靠的位元組串流（TCP，或 WebRTC 上 SCTP 的可靠 channel）：iPhone 的 TCP 在小幫手那裡就結束了，掉的資料要有人重送。
 - **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的 subnet router 涵蓋它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。
   - 模式 A 要靠 subnet router：出口節點不會轉送到自己那一側的區網，所以 iPhone 自己當出口節點也到不了小幫手。2026-12-01 在 tailscale.com 的原始碼確認：節點廣告 `0.0.0.0/0`／`::/0` 時（`ipn/ipnlocal/local.go` 的 `updateFilterLocked`、`shrinkDefaultRoute`），它接收的目的地是整個網路扣掉自己網卡上的所有網段（IPv6 的 /64 也算，只留自己的位址），再扣掉 `removeFromDefaultRoute`（RFC 1918、169.254/16、多播、100.64/10、fe80::/10、ff00::/8、Tailscale 的 ULA）；`wgengine/filter` 在交給 netstack 之前就把其他的丟掉（"destination not allowed"），ACL 開成全部允許也沒用，只有另外廣告成 subnet route 才會放行，而 iOS 的 App 不能廣告 subnet route。iOS 出口節點也沒有 NAT66：TCP／UDP 由 netstack 收下再用 iPhone 自己的 socket 連出去，ICMP echo 是 iPhone 自己 ping 目標、成功後代為回覆。最簡單的是小幫手那台 Linux 也裝 Tailscale，`tailscale set --advertise-routes=<它的網段>`，再到 admin console 核准這個 route；預設的 policy（全部允許）不用另外加規則。網頁的 tailscale-web 已經開著 accept-routes。
@@ -284,3 +284,9 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 - 避開 sidepair（已有人用）、商標名稱，以及 .zip、.mov、.top、.xyz、.icu、.click、.win 這些常被濫用的頂級網域。
 - 候選（Porkbun 的續費價）：sideload.page（可能是溢價網域）、sideship.app / .dev、ipahop.app / .dev / .com、sidehop.app / .dev、weeklysign.app / .dev / .com、resign.ing。.app 每年 14.93 美元，.dev 12.87，.com 11.81，.page 和 .ing 10.81。
 - 還沒註冊。
+- 程式沒有寫死網域（2026-12-01），之後可以同時或改放在自己的網域：
+  - 網頁用自己的網址（`web/src/lib/site.ts`）；只有開發伺服器（http）才用 `vite.config.ts` 裡的預設網站去連 helper.sh 這類只在正式網站上的檔案。passkey 的 RP ID 用網頁自己的網域。
+  - 配對小幫手的 QR code 指向它來自的網站：網站上的 `helper.sh` 和 `pair-helper.swift` 是發佈時寫入該網站網址的副本（`scripts/publish-site.sh`，依序看 `SITE_URL`、網站 clone 的 `CNAME`、`*.github.io` 資料夾名稱）；Windows 的 exe 讀瀏覽器在下載檔上留下的 Zone.Identifier 裡的 ReferrerUrl；`--site` 和 `SIW_SITE` 可以覆寫；都沒有時才用 sideinstall.github.io。
+  - WISPProxy 的 `allowed_origins` 要加上新網域。
+- 換網域時要注意：儲存空間和 passkey 都綁在 origin 上，新網域看不到舊網域的資料，要先在舊網域匯出、再到新網域匯入。匯出要用密語加密：passkey 綁在網域（RP ID）上，用它加密的檔案到了新網域打不開。
+- `github.io` 在 Public Suffix List 上，所以每個 `<名稱>.github.io` 都是獨立的網站，別人的 `xxx.github.io` 讀不到我們的資料，也用不了我們的 passkey。但同一個 org 的其他 repo 一旦開了 GitHub Pages，網址是 `sideinstall.github.io/<repo>/`，跟網站同源，讀得到所有資料，所以 org 裡的其他 repo 不要開 Pages（2026-12-01 確認只有網站 repo 開著）。

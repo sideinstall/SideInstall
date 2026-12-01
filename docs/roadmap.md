@@ -30,7 +30,7 @@
 
 | 項目 | 選項 | 建議 |
 |---|---|---|
-| 網域 | 見 [architecture.md](architecture.md) 第 13 節 | 決定前先別寫死在程式裡 |
+| 網域 | 見 [architecture.md](architecture.md) 第 13 節 | 程式沒有寫死（2026-12-01），換網域只要重新發佈 |
 | 獨立的配對工具（Swift Playgrounds、rootshell 腳本） | 還做／不做 | 網頁能配對之後可能用不到，先不做 |
 | relay 先做哪個版本 | Go tsnet 原型／直接寫 Rust 可攜版 | 先做 Go 原型驗證模式 B，再寫 Rust 版 |
 | 公開的 Wisp 中繼 | Cloudflare Worker／VPS | Cloudflare Worker，網際網路規則跟 `sideinstall` 範本一樣，放在子網域 |
