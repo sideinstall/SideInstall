@@ -26,10 +26,10 @@ npm run build
 sh scripts/build-pair-helper.sh
 
 # Replace the previous build; keep the clone's own files.
-# pair-helper.sh and pair-helper.swift (the shell and Swift mDNS relays) live
-# only in that repo; the Rust one is built here (tools/pair-helper).
+# pair-helper.swift (the Swift helper, for a Mac or an iPad) lives only in
+# that repo; the Rust one is built here (tools/pair-helper).
 find "$site" -mindepth 1 -maxdepth 1 ! -name .git ! -name README.md ! -name CNAME \
-  ! -name pair-helper.sh ! -name pair-helper.swift -exec rm -rf {} +
+  ! -name pair-helper.swift -exec rm -rf {} +
 cp -R web/dist/. "$site/"
 # The Rust pairing helper: binaries under helper/, the installer as helper.sh,
 # and the Windows one as helper.exe (short enough to type on the PC).

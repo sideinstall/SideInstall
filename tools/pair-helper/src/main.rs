@@ -6,8 +6,9 @@
 //! the iPhone's connection to and from the page. Pairing itself (keys, the
 //! code, SRP) runs in the page; this never sees the code or the keys.
 //!
-//! Link with the page (version 1, as the shell and Swift helpers), on the
-//! page's connection to the page port (50891):
+//! Link with the page (version 1, as the Swift helper), on the page's
+//! connection to the page port (50891), over TCP or over a WebRTC data channel
+//! (UDP, same port; see `rtc`):
 //!   page → helper  "SIWH" | 1 | interface IPv4 (4) | u16 len | announcement | u16 len | goodbye
 //!   helper → page  "SIWA" | u8 len | version       announcing
 //!                  "SIWD" | u8 len | iPhone's IP   then raw bytes both ways
@@ -23,15 +24,17 @@ mod console;
 mod dns;
 mod net;
 mod qr;
+mod rtc;
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use net::Iface;
+use rtc::PageConn;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LINK_VERSION: u8 = 1;
@@ -225,6 +228,7 @@ fn wait_for_device(devices: &TcpListener, page: &TcpStream) -> Result<(TcpStream
 
 fn session(
     mut page: TcpStream,
+    local: IpAddr,
     devices: &TcpListener,
     device_port: u16,
     pending: &Pending,
@@ -241,7 +245,6 @@ fn session(
         }
     };
     let ifaces = net::interfaces().map_err(|e| format!("listing interfaces: {e}"))?;
-    let local = page.local_addr().map_err(|e| e.to_string())?.ip();
     let chosen = match choose(&ifaces, local) {
         Ok(c) => c,
         Err(e) => {
@@ -362,6 +365,19 @@ fn main() {
     say(format!(
         "Sideinstall Web pairing helper (Rust {VERSION}, link version {LINK_VERSION})"
     ));
+    let (conns, pending_pages) = mpsc::channel::<PageConn>();
+    // The QR code carries fewer IPv6 addresses, to stay small; WebRTC listens on those.
+    let in_qr = page_addresses(&ifaces, 2);
+    let offer = match rtc::start(&in_qr, opts.page_port, conns.clone()) {
+        Ok((offer, bound)) => {
+            let ips: Vec<IpAddr> = bound.iter().map(|a| a.ip()).collect();
+            Some((offer, ips))
+        }
+        Err(e) => {
+            eprintln!("No WebRTC (UDP port {}): {e}", opts.page_port);
+            None
+        }
+    };
     let addrs = page_addresses(&ifaces, 3);
     if addrs.is_empty() {
         say(format!(
@@ -381,31 +397,51 @@ fn main() {
             let list: Vec<String> = v6.iter().map(|a| with_port(a, opts.page_port)).collect();
             say(format!("  or over IPv6: {}", list.join(" or ")));
         }
-        // The QR code carries fewer IPv6 addresses, to stay small.
-        let in_qr = page_addresses(&ifaces, 2);
-        let link = qr::page_link(&opts.site, &in_qr, opts.page_port);
+        // Scanning connects over WebRTC, straight over the LAN; typing the
+        // address connects over TCP, through Tailscale or a Wisp relay.
+        let link = match &offer {
+            Some((offer, ips)) => {
+                qr::page_link(&opts.site, ips, opts.page_port, Some(&offer.qr_param()))
+            }
+            None => qr::page_link(&opts.site, &in_qr, opts.page_port, None),
+        };
         if let Some(code) = qr::render(&link, console::colors()) {
-            say("Or scan this with the iPhone's camera to open the page with them filled in:");
+            say("Or scan this with the iPhone's camera: it opens the page and connects:");
             print!("{code}");
             say(link);
         }
     }
     say("Waiting for the page… (Ctrl+C to quit)");
 
-    for conn in pages.incoming() {
-        let page = match conn {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("Accepting the page: {e}");
-                continue;
+    thread::spawn(move || {
+        for conn in pages.incoming() {
+            let stream = match conn {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Accepting the page: {e}");
+                    continue;
+                }
+            };
+            let addr = |a: io::Result<std::net::SocketAddr>| {
+                a.map(|a| net::unmap(a.ip()))
+                    .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            };
+            let (local, from) = (addr(stream.local_addr()), addr(stream.peer_addr()));
+            let conn = PageConn {
+                stream,
+                local,
+                from,
+                via: "TCP",
+            };
+            if conns.send(conn).is_err() {
+                return;
             }
-        };
-        let from = page
-            .peer_addr()
-            .map(|a| net::unmap(a.ip()).to_string())
-            .unwrap_or_default();
-        say(format!("Page connected from {from}."));
-        match session(page, &devices, device_port, &pending) {
+        }
+    });
+
+    for conn in pending_pages {
+        say(format!("Page connected from {} ({}).", conn.from, conn.via));
+        match session(conn.stream, conn.local, &devices, device_port, &pending) {
             Ok(()) => say("Pairing connection closed. Waiting for the page again."),
             Err(e) => say(format!("Session ended: {e}. Waiting for the page again.")),
         }

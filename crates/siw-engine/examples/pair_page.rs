@@ -1,5 +1,5 @@
 //! The page's side of "Get Pairing File", natively: for testing the mDNS
-//! relays (web/… pair-helper.sh / pair-helper.swift in the website repo)
+//! relays (tools/pair-helper, or pair-helper.swift in the website repo)
 //! without a browser. Pair it with `fake_iphone` (or a real iPhone).
 //!
 //!   cargo run -p siw-engine --example pair_page -- 127.0.0.1:50891 192.168.1.10 [pin-file]

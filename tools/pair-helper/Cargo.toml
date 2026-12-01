@@ -15,6 +15,18 @@ socket2 = { version = "0.5", features = ["all"] }
 qrcodegen = "1.8"
 # "termination": closing the window (Windows) or SIGTERM also sends the goodbye.
 ctrlc = { version = "3", features = ["termination"] }
+# The page's WebRTC link (src/rtc): pure Rust crypto, nothing to cross-compile in C.
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+getrandom = "0.2"
+
+# A real WebRTC stack to test src/rtc against (it builds aws-lc, so not on Windows).
+[target.'cfg(not(windows))'.dev-dependencies]
+str0m = "0.26"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

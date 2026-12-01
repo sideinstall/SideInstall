@@ -123,13 +123,13 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
    npm --workspace web run dev -- --host 0.0.0.0
    ```
 
-   - 小幫手是 sideinstall.github.io 裡的 `pair-helper.swift`（Mac、iPad）或 `pair-helper.sh`（Linux、Termux、WSL1、macOS，要 socat），或這個 repo 的 Rust 版（`cargo run -p siw-pair-helper -- --site http://<Mac 的 IP>:5173/`，QR code 才會指向開發用網站）。都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。
+   - 小幫手是這個 repo 的 Rust 版（`cargo run -p siw-pair-helper -- --site http://<Mac 的 IP>:5173/`，QR code 才會指向開發用網站），或 sideinstall.github.io 裡的 `pair-helper.swift`（Mac、iPad）。都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。掃 Rust 版的 QR code 會經 WebRTC 直接連，不經 Wisp（第 15 節）；這一節測的是輸入位址、經 Wisp 的路線。
    - `wispproxy --dev` 聽 `0.0.0.0:8790`，放行這台 Mac 所在的私有網段（49152–65535 埠：小幫手和 iPhone）、Apple 和 anisette 主機；只接受從 localhost 或 `http://<這台 Mac 的私有 IP>:5173` 載入的網頁。它不放行 127.0.0.1，小幫手的 IP 要填區網 IP。
 3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/settings`，連線方式選「開發用」，網址填 `ws://<Mac 的 IP>:8790/wisp/`。
 4. 到「裝置 › 在這裡配對」，填小幫手的 IP，按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
 5. 配對完成後 iPhone 會加進「裝置」頁，也可以下載 pairing file。
 
-沒有 iPhone 時，可以用假 iPhone 測前半段。Rust 版和 shell 版小幫手的 iPhone 埠是 50890（Rust 版被佔走時會印出改用的埠）；Swift 版的埠由系統決定，先用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 找到執行個體，再用 `dns-sd -L <執行個體> _remotepairing-pairable-host._tcp local.` 查埠：
+沒有 iPhone 時，可以用假 iPhone 測前半段。Rust 版小幫手的 iPhone 埠是 50890（被佔走時會印出改用的埠）；Swift 版的埠由系統決定，先用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 找到執行個體，再用 `dns-sd -L <執行個體> _remotepairing-pairable-host._tcp local.` 查埠：
 
 ```bash
 cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
@@ -154,7 +154,7 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 
 「在這裡配對」會分階段顯示：連小幫手（目標 IP:埠、經哪條路、秒數）→ 小幫手開始廣播（小窗依序亮起「設定 › 隱私權與安全性 › 開發者模式 › 與 Sideinstall Web 配對」）→ iPhone 連上（輸入密碼）→ 配對碼。卡在第一步，就是網頁連不到小幫手：
 
-- 看「經哪條路」：模式 A 要顯示「經 subnet router …」才連得到小幫手的區網 IP。顯示「只有出口節點」或「沒有 subnet router 涵蓋」的話，讓小幫手那台裝 Tailscale 並 `tailscale set --advertise-routes=<網段>`，再到 admin console 核准。出口節點不會轉送到它自己那一側的區網。
+- 看「經哪條路」：顯示「經 WebRTC，直接在區網」時看第 15 節。模式 A 要顯示「經 subnet router …」才連得到小幫手的區網 IP。顯示「只有出口節點」或「沒有 subnet router 涵蓋」的話，讓小幫手那台裝 Tailscale 並 `tailscale set --advertise-routes=<網段>`，再到 admin console 核准。出口節點不會轉送到它自己那一側的區網（第 13 節）。
 - 在小幫手那台抓包：`sudo tcpdump -ni any 'tcp port 50891 or udp port 5353'`（小幫手聽別的埠就換成那個埠）。網頁的連線是 TCP，mDNS 廣播是 UDP 5353。
 - 小幫手位址可以寫成 `IP:埠`；只填 IP 就是 50891。
 
@@ -165,22 +165,21 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 - **curl**：方法加網址，可加標頭和內容。輸出像 `curl -v`：`*` 連線過程（連線、TLS 版本和加密套件、憑證驗證），`>` 送出的標頭，`<` 收到的標頭，最後是內容。用的是 engine 自己的 HTTP/1.1 和 TLS（`siw-http` 的 `send_traced`），不跟隨轉址，內容最多 4 MB。
 - **ping**：
   - 「TCP 連線」量建立 TCP 連線的時間，每種連線方式都能用。
-  - 「ICMP（經 tailnet）」只有模式 A：真的 ICMP echo，從網頁自己的 tailnet 節點送出，可以打 tailnet 節點、subnet route 或出口節點後面的任何 IPv4／IPv6 位址。用來確認出口節點會不會轉送 IPv6：ping 一個公網 IPv6 位址。
+  - 「ICMP（經 tailnet）」只有模式 A：真的 ICMP echo，從網頁自己的 tailnet 節點送出，可以打 tailnet 節點、subnet route 或出口節點後面的任何 IPv4／IPv6 位址。經 iOS 的出口節點時，回覆是 iPhone 自己 ping 成功後代為產生的：ping 不通代表 iPhone 自己到不了那裡，或出口節點擋掉了那個目的地（第 13 節）。
   - 「Tailscale ping」是 Tailscale 自己的節點 ping，只能打 tailnet 節點，會顯示直連還是經 DERP。
 - **路徑**：先列出網頁會走的路（這個網頁 → 直連或 DERP → tailnet 節點、subnet router 或出口節點 → 目標），模式 A 再做一次真的 UDP traceroute（TTL 從 1 往上，收 time exceeded 和 port unreachable，最多 20 跳，連續 4 跳沒回應就停）。出口節點或 tailnet 不一定會把 ICMP 錯誤送回來，這時每跳都是 `*`。目標加上 `:埠` 會在最後試連一次 TCP。
 - **netcat**：TCP 連到 `IP:埠`；模式 A 也可以用 UDP（每次送出、每則收到都是一個 datagram，對方回 port unreachable 時會報錯結束），或在網頁自己的 100.x 上監聽 TCP 埠讓 tailnet 上的其他機器連進來。可以用文字（選換行）或 hex 送訊息。Wisp 模式沒有 UDP：WISPProxy 關掉了 UDP stream。
 
 ICMP、traceroute 和 UDP 是我們自己編的 tailscale-web 加的（`third_party/tailscale-web`）：ICMP 和 UDP 探測直接用 netstack 裡的 gVisor stack（用 reflection 讀 netstack.Impl 沒匯出的 `ipstack`），換 tailscale 版本時要確認這個欄位還在（找不到會直接報錯，不會亂跑）。
 
-## 13. 經 IPv6 連小幫手
+## 13. 經出口節點連小幫手（輸入位址時）
 
-iOS 的 Tailscale 不能當 subnet router，出口節點又不會轉送到它自己的區網，所以 iPhone 自己當出口節點時，網頁連不到小幫手的區網 IPv4。區網有公網 IPv6 的話，可以改經出口節點走 IPv6：
+iPhone 自己當出口節點時，網頁經 tailscale-web 連不到小幫手的區網位址：出口節點一定會擋掉私有 IPv4，也會擋掉它自己網卡上的網段，IPv6 的 /64 也算（tailscale.com 的 `ipn/ipnlocal/local.go`，`shrinkDefaultRoute`；細節見 architecture.md 第 5.4 節）。所以經 iPhone 出口節點只連得到不在 iPhone 同一個網段的小幫手，例如另一個 IPv6 前綴上的 VM。一般家裡只有一個 /64，這條路不通：
 
-1. 先確認出口節點會轉送 IPv6：網路除錯 › ping › ICMP，打一個公網 IPv6 位址（或小幫手的 IPv6）。
-2. 小幫手啟動時會印出 `[IPv6]:50891`（shell 版需要這台有 IPv6，listener 會同時收 IPv4 和 IPv6；Swift 版本來就同時收）。
-3. 「在這裡配對」的小幫手位址填 `[IPv6]:50891`（或直接貼 IPv6 位址）。網頁會在 mDNS 廣播裡放 AAAA 記錄，iPhone 經 IPv6 連小幫手；告訴小幫手的網卡是 0.0.0.0，讓它用預設網卡送廣播。
+- 掃小幫手的 QR code，經 WebRTC 直接連（第 15 節），不經 Tailscale。
+- 或讓小幫手那台裝 Tailscale 當 subnet router（第 11 節）。
 
-在 Mac 上用 `::1` 測過一整條：網頁（`examples/pair_page`）→ shell 小幫手 → 假 iPhone，跟 IPv4 一樣跑到 M4。Rust 版也一樣；它不管網頁給的網卡，自己把網頁連進來的那張網卡的 IPv4 和最多 2 個 IPv6 放進 A／AAAA（`dns-sd -G v4v6 <主機名>` 看得到）。連 `127.0.0.1` 或 `::1` 時，loopback 不算區網網卡，它會改在所有區網網卡上廣播。
+確認的方法：網路除錯 › ping › ICMP，打小幫手的位址。不要用公網 IPv6 位址判斷：iOS 出口節點的 ICMP 回覆是 iPhone 自己代 ping 的，公網 ping 不通只說明 iPhone 自己出不去。
 
 ## 14. Rust 版小幫手
 
@@ -197,4 +196,31 @@ sh scripts/build-pair-helper.sh
 - QR code：小幫手啟動時印出的連結（QR code 下面那行）可以直接在瀏覽器打開，應該會打開「裝置 › 在這裡配對」、填好位址，並把其他位址列成按鈕。開發用網站加 `--site http://<Mac 的 IP>:5173/`。
 - Linux 版可以在 Docker 裡跑（要把 50890、50891 對應出來；容器裡的 mDNS 到不了實體網路，只能測連線那一段）。Docker Desktop 沒有分享專案所在的磁碟時（掛進去會是空資料夾），用 `docker create` 加 `docker cp` 把執行檔放進去。
 - Windows：這裡沒有 Windows 可以測，由 GitHub Actions（`.github/workflows/pair-helper.yml`）在 Linux、macOS、Windows（MSVC，和網站上 exe 用的 GNU 工具鏈）跑 `cargo test` 和 clippy。`tests/session.rs` 會啟動建好的執行檔，在 loopback 上走完一次：網頁的 hello、`SIWA`、iPhone 連進來、`SIWD`、兩個方向互傳資料。真的在 Windows 上點兩下、防火牆、SmartScreen 和多播到 iPhone，要在實機上測。本機要建 Windows 版得先裝 mingw-w64（`brew install mingw-w64`）。
+- WebRTC 的部分（`src/rtc`）：`cargo test` 裡的 `rtc::tests::a_browser_stack_connects_and_talks` 用 str0m 扮演瀏覽器，走完 ICE-lite、DTLS、SCTP，兩個方向各送幾 KB。str0m 會編 aws-lc（要 cmake），所以只在 Linux 和 macOS 跑，Windows 的 CI 跳過這個測試。瀏覽器上的測試見第 15 節。
 - 位址過濾：容器加 `--cap-add NET_ADMIN --sysctl net.ipv6.conf.default.disable_ipv6=0`，建兩張 dummy 網卡：一張 `multicast on`，加一個穩定的 IPv6、一個 `preferred_lft 0`（deprecated）的 IPv6 和一個 169.254 位址；另一張不開 multicast。小幫手只應該印出第一張的 IPv4 和穩定的 IPv6。2026-12-01 在 Debian 容器（x86_64 版）和 Mac 上測過。
+
+## 15. 經 WebRTC 連小幫手（掃 QR code）
+
+Rust 版小幫手的 QR code 帶著 WebRTC 的 offer（`rtc=`），掃描打開的網頁直接經區網連小幫手，不需要 Tailscale 或 Wisp（architecture.md 第 5.4 節）。
+
+沒有 iPhone 時，在 Mac 上測：
+
+1. `npm --workspace web run dev`，再執行 `cargo run -p siw-pair-helper -- --site http://localhost:5173/`。
+2. 在瀏覽器打開小幫手印出的連結（QR code 下面那行）。「2.」那一步應該顯示「從小幫手的 QR code 打開：會經 WebRTC 直接在區網連小幫手」和位址清單。
+3. 按「開始配對」。小幫手印出 `Page connected from … (WebRTC).` 和 `Announcing on …`，網頁顯示「已開始廣播」。
+4. 用第 10 節的假 iPhone 接著跑（`fake_iphone 127.0.0.1:50890 --pin-file <檔案>`，把網頁上的配對碼寫進那個檔案），應該跑到 M4（`missing string field remotepairing_udid`）。
+
+2026-12-01 Rust 版和 Swift 版（`swift pair-helper.swift --site http://localhost:5173`）各在內建瀏覽器（Chromium）和 iOS 模擬器的 Safari（`open_url` 打開同一個連結）上跑到 M4。Swift 版的 iPhone 埠由系統決定，見第 10 節。
+
+網頁已經開著時再掃一次 QR code（小幫手重新執行，offer 換了），網址只有 `#` 後面變，網頁不會重新載入：「裝置」頁收到 `hashchange` 會重開配對、讀新的 offer。在模擬器上先開舊的連結、再開新的連結就能測。
+
+真 iPhone：在同一個 Wi-Fi 的電腦上跑小幫手，用 iPhone 的相機掃 QR code，在打開的頁面按「開始配對」，再照小視窗到「設定」配對。還沒在真 iPhone 上測過，要確認的有：
+
+- 連得上（iPhone 和小幫手在同一個區網、防火牆放行 UDP 50891）。
+- 切到「設定」輸入配對碼時（PiP 和聲音讓網頁繼續跑），WebRTC 連線不會斷。
+
+連不上時：
+
+- 小幫手每次執行的 QR code 都不一樣（ICE 密碼和憑證都是新的）；重新執行後要重新掃。
+- 在小幫手那台抓包：`sudo tcpdump -ni any 'udp port 50891'`。看得到 iPhone 送來的 STUN（binding request）卻沒有後續，多半是密碼不對（舊的 QR code）；完全沒有封包，就是 iPhone 到不了這台（不同網段、防火牆、AP isolation）。
+- 也可以按「改成輸入位址」，改經 Tailscale 或 Wisp 連（第 10、11 節）。

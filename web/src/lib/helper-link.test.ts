@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { helperLinkAddresses, pickHelper } from "./helper-link";
+import { helperLinkAddresses, helperLinkOffer, pickHelper } from "./helper-link";
 
 describe("helper link", () => {
   it("reads the addresses from the hash", () => {
@@ -29,5 +29,18 @@ describe("helper link", () => {
     // No IPv6 and no route: the first one.
     expect(pickHelper(list.slice(0, 1), "tailscale", [])?.host).toBe("192.168.1.10");
     expect(pickHelper([], "wisp", [])).toBeNull();
+  });
+
+  it("reads the WebRTC offer", () => {
+    // 32 bytes 0x00..0x1f.
+    const fp = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const offer = helperLinkOffer(`#/devices?pair&helper=192.168.1.10&rtc=abcd1234.abcdefghijklmnopqrstuvwx.${fp}`);
+    expect(offer?.ufrag).toBe("abcd1234");
+    expect(offer?.pwd).toBe("abcdefghijklmnopqrstuvwx");
+    expect(offer?.fingerprint.split(":")).toHaveLength(32);
+    expect(offer?.fingerprint.startsWith("00:01:02:03")).toBe(true);
+    expect(offer?.fingerprint.endsWith("1E:1F")).toBe(true);
+    expect(helperLinkOffer("#/devices?pair&helper=192.168.1.10")).toBeNull();
+    expect(helperLinkOffer(`#/devices?rtc=ab.cd.${fp}`)).toBeNull();
   });
 });

@@ -18,6 +18,19 @@
   let testing = $state<string | null>(null);
   // "?pair": the pairing helper's QR code opens pairing directly.
   let adding = $state<"pair" | "import" | null>(/[?&]pair\b/.test(location.hash) ? "pair" : null);
+  // A QR code scanned while this page is already open (the helper restarted,
+  // with a new offer) only changes the hash: start pairing over with it.
+  let pairRun = $state(0);
+  $effect(() => {
+    const onHash = () => {
+      if (!/[?&]pair\b/.test(location.hash)) return;
+      adding = "pair";
+      pairRun++;
+      addCard?.scrollIntoView({ block: "start", behavior: "smooth" });
+    };
+    addEventListener("hashchange", onHash);
+    return () => removeEventListener("hashchange", onHash);
+  });
 
   let importName = $state("iPhone");
   let importHost = $state("");
@@ -174,7 +187,9 @@
   </section>
 
   {#if adding === "pair"}
-    <Pair onPaired={() => (adding = null)} />
+    {#key pairRun}
+      <Pair onPaired={() => (adding = null)} />
+    {/key}
   {/if}
 </div>
 

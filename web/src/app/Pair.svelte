@@ -1,11 +1,15 @@
 <script lang="ts">
   // Get a pairing file: docs/architecture.md section 5.4. A LAN helper
-  // (pair-helper.sh / pair-helper.swift on https://sideinstall.github.io) sends the mDNS announcement and passes the
-  // iPhone's connection through; the engine does the pairing itself.
+  // (tools/pair-helper, or pair-helper.swift on https://sideinstall.github.io)
+  // sends the mDNS announcement and passes the iPhone's connection through;
+  // the engine does the pairing itself. Opened from the helper's QR code, the
+  // page reaches the helper over WebRTC, straight over the LAN; otherwise over
+  // the configured connection (Tailscale, Wisp), by the address typed here.
   import { untrack } from "svelte";
   import { engine, EngineCallError } from "../engine-client";
   import type { PairResult, PairingEvent } from "../engine-client/protocol";
-  import { helperLinkAddresses, pickHelper } from "../lib/helper-link";
+  import { helperLinkAddresses, helperLinkOffer, pickHelper, type RtcOffer } from "../lib/helper-link";
+  import { openHelperChannel } from "../lib/helper-rtc";
   import { formatHostPort, parseHostPort, type HostPort } from "../lib/host-port";
   import { t, type I18nKey } from "../lib/i18n";
   import { PipBoard } from "../lib/pip";
@@ -31,11 +35,22 @@
   let helperHost = $state(saved.helperHost ?? (isIpv4(location.hostname) ? location.hostname : ""));
   // Opened from the helper's QR code: its addresses, the likeliest one filled in.
   const linked = helperLinkAddresses(location.hash, HELPER_PORT);
+  const linkedOffer = helperLinkOffer(location.hash);
   const fromLink: HostPort[] = $state(linked);
   if (linked.length) {
     helperHost = formatHostPort(pickHelper(linked, app.state?.connection.mode, [])!, HELPER_PORT);
     // Not again on reload: from then on the field keeps what's in it.
     history.replaceState(null, "", "#/devices?add");
+  }
+  // The QR code's WebRTC offer and the helper's addresses, kept for this tab
+  // (the helper's run): the link itself is gone after the line above.
+  type DirectLink = { offer: RtcOffer; candidates: HostPort[] };
+  const RTC_KEY = "siw.pair.rtc";
+  if (linkedOffer && linked.length) sessionStorage.setItem(RTC_KEY, JSON.stringify({ offer: linkedOffer, candidates: linked }));
+  let direct = $state<DirectLink | null>(JSON.parse(sessionStorage.getItem(RTC_KEY) ?? "null"));
+  function dropDirect() {
+    direct = null;
+    sessionStorage.removeItem(RTC_KEY);
   }
   /** The address to keep for the device after pairing (e.g. its tailnet 100.x); empty = the Wi-Fi IP seen while pairing. */
   let deviceHost = $state(saved.deviceHost ?? "");
@@ -57,11 +72,10 @@
   // The helpers live on the website (sideinstall/sideinstall.github.io), whatever origin this page is on.
   const HELPERS = "https://sideinstall.github.io";
   const command = `curl -fsSL ${HELPERS}/helper.sh | sh`;
-  const shellCommand = `curl -fsSL ${HELPERS}/pair-helper.sh | sh`;
   const swiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
   const helper = $derived(parseHostPort(helperHost, HELPER_PORT));
-  const canStart = $derived(!running && !!helper && connectionReady());
+  const canStart = $derived(!running && (direct ? true : !!helper && connectionReady()));
 
   $effect(() => {
     localStorage.setItem("siw.pair", JSON.stringify({ helperHost, deviceHost }));
@@ -92,10 +106,12 @@
   const elapsed = $derived(running ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0);
 
   function helperLabel(): string {
+    if (direct) return formatHostPort(direct.candidates[0], HELPER_PORT);
     return helper ? formatHostPort(helper, HELPER_PORT) : helperHost.trim();
   }
 
   async function describeRoute(): Promise<string> {
+    if (direct) return t("pair.route.webrtc");
     const mode = app.state?.connection.mode;
     if (mode === "tailscale") {
       // A subnet router is what reaches a LAN address; an exit node only
@@ -163,13 +179,21 @@
 
   async function run() {
     try {
-      const r = await engine.call("pairViaHelper", {
-        bridgeUrl: "",
-        helperHost: helper!.host,
-        helperPort: helper!.port,
-        devicePort: DEVICE_PORT,
-        hostName: HOST_NAME,
-      });
+      // Over WebRTC the page connects first and hands the channel to the engine.
+      const channel = direct ? await openHelperChannel(direct.offer, direct.candidates) : undefined;
+      const target = direct ? direct.candidates[0] : helper!;
+      const r = await engine.call(
+        "pairViaHelper",
+        {
+          bridgeUrl: "",
+          helperHost: target.host,
+          helperPort: target.port,
+          devicePort: DEVICE_PORT,
+          hostName: HOST_NAME,
+          channel,
+        },
+        channel ? [channel] : [],
+      );
       result = r;
       stage = "paired";
       const bytes = Uint8Array.from(atob(r.pairingFile), (c) => c.charCodeAt(0));
@@ -182,7 +206,10 @@
       };
       await addPairedDevice(r, deviceHost.trim());
     } catch (e) {
-      const err = e instanceof EngineCallError ? e : new EngineCallError({ message: String(e) });
+      const err =
+        e instanceof EngineCallError
+          ? e
+          : new EngineCallError({ message: e instanceof Error ? e.message : String(e), code: (e as { code?: string }).code });
       failedWhile = stage;
       stage = "failed";
       failure = describe(err);
@@ -198,6 +225,7 @@
       "wrong_code", "rejected", "not_ip",
     ];
     if (err.code === "helper_error") return t("pair.err.helper_error", { message: err.message });
+    if (err.code === "rtc_failed") return t("pair.err.rtc_failed", { message: err.message });
     if (err.code && known.includes(err.code)) return t(`pair.err.${err.code}` as I18nKey);
     return t("pair.err.other", { step: err.step ?? "?", message: err.message });
   }
@@ -234,8 +262,10 @@
 
   const stageText = $derived.by(() => {
     switch (stage) {
-      case "connecting":
-        return t("pair.stage.connecting", { target: helper ? formatHostPort({ ...helper, port: helper.port }, -1) : "?", route: route || "…", s: elapsed });
+      case "connecting": {
+        const target = direct ? direct.candidates[0] : helper;
+        return t("pair.stage.connecting", { target: target ? formatHostPort(target, -1) : "?", route: route || "…", s: elapsed });
+      }
       case "advertising":
         return t("pair.stage.advertising", { name: HOST_NAME });
       case "device":
@@ -266,13 +296,10 @@
     </p>
     <details>
       <summary>{t("pair.otherTitle")}</summary>
-      <p class="muted">{t("pair.shellHint")}</p>
-      <input class="mono" type="text" readonly value={shellCommand} aria-label={t("pair.shellHint")} />
       <p class="muted">{t("pair.swiftHint")}</p>
       <input class="mono" type="text" readonly value={swiftCommand} aria-label={t("pair.swiftHint")} />
       <p>
         <a href={`${HELPERS}/helper.sh`} target="_blank" rel="noopener">helper.sh</a> ·
-        <a href={`${HELPERS}/pair-helper.sh`} target="_blank" rel="noopener">pair-helper.sh</a> ·
         <a href={`${HELPERS}/pair-helper.swift`} target="_blank" rel="noopener">pair-helper.swift</a> ·
         <a href="https://github.com/sideinstall/SideInstall/tree/main/tools/pair-helper" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
       </p>
@@ -281,6 +308,14 @@
 
   <section class="card step">
     <h2>{t("pair.step2")}</h2>
+    {#if direct}
+      <div class="direct">
+        <p>{t("pair.direct")}</p>
+        <p class="mono">{direct.candidates.map((c) => formatHostPort(c, HELPER_PORT)).join(" · ")}</p>
+        <small class="muted">{t("pair.directHint")}</small>
+        <button class="button secondary small" type="button" disabled={running} onclick={dropDirect}>{t("pair.directOff")}</button>
+      </div>
+    {:else}
     <label>
       <span>{t("pair.helperHost")}</span>
       <input
@@ -304,6 +339,7 @@
         {/each}
       </div>
     {/if}
+    {/if}
     <HostPicker
       value={deviceHost}
       device={{ name: "", model: "" }}
@@ -313,7 +349,7 @@
       disabled={running}
       onchange={(h) => (deviceHost = h)}
     />
-    {#if !connectionReady()}
+    {#if !direct && !connectionReady()}
       <p class="warn">{t("pair.needConnection")}</p>
     {/if}
   </section>
@@ -339,7 +375,9 @@
     {/if}
     {#if failure}
       <p class="bad" aria-live="polite">{failure}</p>
-      {#if failedWhile === "connecting"}
+      {#if failedWhile === "connecting" && direct}
+        <p class="muted">{t("pair.hint.direct")}</p>
+      {:else if failedWhile === "connecting"}
         <p class="muted">{t("pair.hint.reach", { host: helper?.host ?? "?", route: route || "…" })}</p>
         <p class="muted">{t("pair.hint.capture", { port: helper?.port ?? HELPER_PORT })}</p>
         <code class="mono capture">sudo tcpdump -ni any 'tcp port {helper?.port ?? HELPER_PORT} or udp port 5353'</code>
@@ -415,6 +453,11 @@
 
   .windows {
     margin: 4px 0 0;
+  }
+  .direct {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
   }
   .from-link {
     display: flex;

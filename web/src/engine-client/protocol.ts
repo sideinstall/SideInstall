@@ -37,8 +37,19 @@ export type EngineRequest = { id: number } & (
   | { method: "s1Connect"; params: { bridgeUrl: string; host: string; port: number; bytes: Uint8Array } }
   | {
       method: "pairViaHelper";
-      /** bridgeUrl empty: use the configured connection. */
-      params: { bridgeUrl: string; helperHost: string; helperPort: number; devicePort: number; hostName: string };
+      /**
+       * bridgeUrl empty: use the configured connection. `channel`: the page's
+       * WebRTC channel to the helper (lib/helper-rtc.ts), transferred; then
+       * no connection is needed.
+       */
+      params: {
+        bridgeUrl: string;
+        helperHost: string;
+        helperPort: number;
+        devicePort: number;
+        hostName: string;
+        channel?: MessagePort;
+      };
     }
   | { method: "findPairingPort"; params: { host: string; hint: number } }
   | { method: "deviceConnect"; params: { target: DeviceTarget } }

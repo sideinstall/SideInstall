@@ -25,6 +25,7 @@ import init, {
   type JsSocket,
 } from "../engine-pkg/siw_engine";
 import { bridgeDialer } from "./bridge-dialer";
+import { portDialer } from "./port-dialer";
 import { wispDialer } from "./wisp-dialer";
 import * as tailscale from "./tailscale-dialer";
 import type {
@@ -377,9 +378,9 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return JSON.parse(await s1Connect(d, host, port, bytes));
     }
     case "pairViaHelper": {
-      const { bridgeUrl, helperHost, helperPort, devicePort, hostName } = req.params;
+      const { bridgeUrl, helperHost, helperPort, devicePort, hostName, channel } = req.params;
       const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
-      const d = bridgeUrl ? bridgeDialer(bridgeUrl) : dialer();
+      const d = channel ? portDialer(channel) : bridgeUrl ? bridgeDialer(bridgeUrl) : dialer();
       return JSON.parse(await pairViaHelper(d, helperHost, helperPort, devicePort, hostName, onEvent));
     }
     case "findPairingPort": {

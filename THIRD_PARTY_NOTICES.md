@@ -20,7 +20,10 @@ The TLS trust store also includes `webpki-roots` (Mozilla's CA list, data under 
 
 The pairing helper's binaries on the site (`helper/pair-helper-*`, built from
 `tools/pair-helper`, and `helper.exe`) contain socket2, qrcodegen, ctrlc,
-bitflags and cfg-if (MIT, or MIT / Apache-2.0); libc and nix on Linux and
+bitflags and cfg-if (MIT, or MIT / Apache-2.0); for the WebRTC link, RustCrypto's
+p256, ecdsa, elliptic-curve, aes-gcm, sha1, sha2, hmac and the crates they use
+(MIT / Apache-2.0), subtle (BSD-3-Clause), rand_core and getrandom
+(MIT / Apache-2.0); libc and nix on Linux and
 macOS, plus block2, dispatch2 and objc2 on macOS (MIT; dispatch2 also Zlib);
 windows-sys on Windows (MIT / Apache-2.0). The Linux builds link musl libc
 statically (MIT). The Windows build links MinGW-w64's startup code (ZPL 2.1

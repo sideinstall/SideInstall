@@ -152,30 +152,34 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 
 2026-11-30 決定做進網頁（「取得 pairing file」分頁）。iOS 27 的「設定 › 隱私權與安全性 › 開發者模式 › 與…配對」只列出同一個 Wi-Fi 上廣播 `_remotepairing-pairable-host._tcp` 的主機，而且是 iPhone 主動連到那台主機。Safari 送不了多播，也收不了連入的連線，所以只有這兩件事交給區網裡的一台電腦或 VM，其他都在網頁裡。
 
-- **mDNS relay（配對小幫手）**：一定要跟 iPhone 在同一個 L2 網路（同一個 Wi-Fi／區網），多播才到得了。網站上有三個版本，網頁第 1 步給的是 Rust 版：
-  - Rust 版（2026-12-01，原始碼在 `tools/pair-helper`）：一個免安裝的靜態執行檔，`curl -fsSL https://sideinstall.github.io/helper.sh | sh` 會依系統下載 `helper/pair-helper-linux-x86_64`、`-linux-aarch64` 或 `-macos`（universal）再執行。跟 shell 版一樣用 50891 給網頁、50890 給 iPhone，差別是：
+- **mDNS relay（配對小幫手）**：一定要跟 iPhone 在同一個 L2 網路（同一個 Wi-Fi／區網），多播才到得了。網站上有兩個版本，網頁第 1 步給的是 Rust 版（shell 版 `pair-helper.sh` 在 2026-12-01 砍掉：沒有用得到的情境）：
+  - Rust 版（2026-12-01，原始碼在 `tools/pair-helper`）：一個免安裝的靜態執行檔，`curl -fsSL https://sideinstall.github.io/helper.sh | sh` 會依系統下載 `helper/pair-helper-linux-x86_64`、`-linux-aarch64` 或 `-macos`（universal）再執行。用 50891 給網頁（TCP，和 WebRTC 用的 UDP）、50890 給 iPhone：
     - 在網頁連進來的那張網卡上廣播；那張是 Tailscale 這類通道時，改用所有區網網卡。不讓使用者選網卡（2026-12-01 決定：連進來的那張就對了，也就不用為了選網卡改協定）。
     - 「區網網卡」是 up、有 MULTICAST 旗標、名字不是 lo、utun、tailscale、docker 這類的網卡。給出去的位址（啟動時印的、QR code 裡的、A／AAAA）不含 169.254.0.0/16、fe80::/10，也不含 deprecated、tentative、duplicated 的 IPv6；穩定的 IPv6 排在暫時（隱私）位址前面。IPv6 位址的狀態在 Linux 讀 `/proc/net/if_inet6`，macOS 用 `SIOCGIFAFLAG_IN6`。
     - mDNS 封包自己產生，不送網頁給的那包：A／AAAA 放那張網卡的 IPv4 和最多 2 個 IPv6（網頁連進來的那個排第一），埠是真的聽到的埠（50890 被佔走時改用系統給的）。網頁給的那包只用來取服務名稱和 TXT。結束時（含 Ctrl+C）送 goodbye。
-    - 啟動時印出 QR code：`https://sideinstall.github.io/#/devices?pair&helper=<IPv4>,<IPv6>…`（位址最多 2 個 IPv6，埠不是 50891 時才寫）。用 iPhone 的相機掃描就會在 Safari 打開配對頁，填好位址：經 Tailscale 時優先選 subnet route 涵蓋的位址，沒有就選 IPv6（出口節點會轉送它）；經 Wisp 時選 IPv4。其他位址列成按鈕可以換。`--site` 改 QR code 指向的網站。IPv6 太長、不好抄，這樣就不用抄；iOS 輸入框內建的「掃描文字」也能用，但十六進位容易認錯。
+    - 啟動時印出 QR code：`https://sideinstall.github.io/#/devices?pair&helper=<IPv4>,<IPv6>…&rtc=<ufrag>.<密碼>.<憑證指紋>`（位址最多 2 個 IPv6，埠不是 50891 時才寫）。用 iPhone 的相機掃描就會在 Safari 打開配對頁，並經 WebRTC 直接連小幫手（見下面）。按「改成輸入位址」可以改經 Tailscale 或 Wisp 連：經 Tailscale 時預填 subnet route 涵蓋的位址，沒有就填 IPv6（只有小幫手不在出口節點同一個 /64 時才會通，見下面「網頁連到小幫手」）；經 Wisp 時填 IPv4；其他位址列成按鈕可以換。`--site` 改 QR code 指向的網站。
     - 每張網卡各送一次：IPv4 用 `IP_MULTICAST_IF`，IPv6 用網卡 index 送 ff02::fb，TTL／hop limit 255。
     - Windows 版（2026-12-01）：`https://sideinstall.github.io/helper.exe`，下載後點兩下執行，不用開命令提示字元。網卡用 `GetAdaptersAddresses` 讀（up、多播、網卡類型、IPv6 位址的 DAD 狀態）；Hyper-V／WSL 的 vEthernet、VirtualBox、VMware、VPN 這類主機端的虛擬網卡不算區網，VM 自己的 Hyper-V 網卡算。Windows 分不出暫時和穩定的 IPv6，照系統的順序。點兩下開的視窗出錯時會等按 Enter 才關，關掉視窗也會送 goodbye。exe 沒有簽章，第一次執行 SmartScreen 會擋（「其他資訊 › 仍要執行」），Windows 防火牆也會問一次；Windows on ARM 用 x64 模擬執行。
-    - 依賴只有 socket2、qrcodegen、ctrlc，加上 libc（Linux、macOS）或 windows-sys（Windows）。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），Windows 版用 mingw-w64 交叉編譯（靜態 CRT，只依賴系統 DLL）。`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
-  - 另外兩個版本放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），複製貼上就能用：
-    - `pair-helper.sh`：POSIX sh 加 socat。給 Linux、橋接網路的 Linux VM、Android Termux、WSL1（WSL2 在 NAT 後面，不行）。用 socat 送出網頁產生的 mDNS 封包。
-    - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。
+    - 網頁經 WebRTC 直接連小幫手（2026-12-01，`src/rtc`）：Safari 不能開 TCP，但能開 WebRTC 的 data channel，而且從 https 網頁連區網 IP 不需要憑證。小幫手是 ICE-lite 端點：offer 的內容（位址、UDP 埠，也就是 50891、ICE 的 ufrag 和密碼、DTLS 憑證的 SHA-256）放在 QR code 裡，網頁用它組出 SDP offer（`a=ice-lite`、`a=setup:passive`），`setRemoteDescription` 後產生 answer 就開始連。answer 不用送回小幫手：ICE-lite 只回應不發起，瀏覽器的 check 用小幫手的密碼簽，小幫手從 STUN 的 USERNAME 讀出瀏覽器的 ufrag 就能回；DTLS 由小幫手當伺服器；data channel 是預先約定的（`negotiated`、id 0），不用 DCEP。上面跑跟 TCP 一樣的第 1 版協定，每條 channel 由小幫手轉成一條 loopback TCP 交給原本的流程。
+      - 只用標準 API，不改 SDP 裡的 ufrag／密碼（libp2p 的 WebRTC Direct 要改，Chrome 已經公告要限制這種做法）。
+      - 小幫手驗不了瀏覽器的 DTLS 憑證（指紋在 answer 裡）。誰能連由 QR code 裡的 ICE 密碼決定：只有通過 STUN 驗證的位址送來的 DTLS 才收。上面的 RemotePairing 本來就有端對端加密，配對碼也只在網頁和 iPhone 之間。
+      - 自己寫，不用 str0m 或 webrtc-rs：str0m 的純 Rust 加密版做憑證時還是會拉進 aws-lc（C），musl 和 Windows 的交叉編譯環境編不了；webrtc-rs 太大。實作只有需要的部分：ICE-lite 的 STUN 回應；DTLS 1.2 伺服器，只有 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256（P-256），有 extended master secret，不要客戶端憑證；SCTP 只有伺服器端、一條可靠有序的 stream，會重送和回報缺漏（gap）。加密用 RustCrypto（p256、aes-gcm、sha1、sha2、hmac）。
+      - 測試：`cargo test` 裡用 str0m 當瀏覽器（只在測試用，Windows 不跑），兩個方向各送幾 KB；2026-12-01 在內建瀏覽器（Chromium）和 iOS 模擬器的 Safari 上跑「網頁 → WebRTC → 小幫手 → 假 iPhone」到 M4。還沒在真 iPhone 上測，也還沒確認切到「設定」時（PiP 和聲音讓網頁繼續跑）WebRTC 會不會斷。
+    - 依賴：socket2、qrcodegen、ctrlc，WebRTC 用的 RustCrypto（p256、aes-gcm、sha1、sha2、hmac）和 getrandom，加上 libc（Linux、macOS）或 windows-sys（Windows）。Linux x86_64 版約 790 KB，Windows 版約 580 KB，macOS universal 約 1.2 MB。Linux 版用 musl 靜態連結（rustup 附的 rust-lld，不用另裝交叉編譯工具），Windows 版用 mingw-w64 交叉編譯（靜態 CRT，只依賴系統 DLL）。`scripts/build-pair-helper.sh` 建置，`scripts/publish-site.sh` 一起發佈。
+  - Swift 版放在網站 repo（[sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io)），複製貼上就能用：
+    - `pair-helper.swift`：Network.framework。給 Mac（`swift pair-helper.swift`）和 iPad 的 Swift Playgrounds（還沒在 iPad 上測過）。改用系統的 Bonjour 廣播：從網頁的封包取出服務名稱和 TXT，位址和埠由系統決定。2026-12-01 也加上 WebRTC，做法跟 Rust 版一樣（ICE-lite、DTLS 1.2 伺服器、SCTP），加密用 CryptoKit，UDP 用 Network.framework；QR code 用 Core Image 產生，在終端機印成方塊字，在 Playgrounds 裡顯示成圖片。單一檔案，不用任何套件。
   - 流程：
-    1. 開一個 TCP 埠（50891）給網頁連。Rust 版和 shell 版另開 50890 給 iPhone 連；Swift 版的埠由系統決定。
-    2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。shell 版每 2 秒廣播一次；Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
+    1. 開 50891 給網頁連（TCP；Rust 版也收 UDP 的 WebRTC）。Rust 版另開 50890 給 iPhone 連；Swift 版的埠由系統決定。
+    2. 網頁連上之後，送來整包 mDNS 封包。封包由網頁產生，內容都是公開的：identifier、authTag、小幫手的 IP 和給 iPhone 連的埠。Rust 版每 2 秒廣播一次；Apple 的 mDNSResponder 收多播回應時不檢查來源埠，所以不必佔用 5353。
     3. iPhone 連進來後，把兩條連線接起來，並把 iPhone 的 IP 告訴網頁。小幫手只經手 SRP 交換的資料，拿不到配對碼和金鑰。
-  - 三個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；shell 版也在 Ubuntu 的 dash 下測過，Rust 的 Linux aarch64 版在 Debian 容器裡跑到 M4。Rust 版在 Termux（Android 的 musl 靜態執行檔、列網卡）和 WSL1 上還沒測過。
-  - 協定（第 1 版，`pair_host.rs` 開頭有格式）：網頁連上後先送 `SIWH`、版本、網卡 IPv4、announce 和 goodbye 兩包 mDNS；小幫手開始廣播時回 `SIWA` 加版本字串（shell 和 Swift 版是 `1`，Rust 版是 `rust 0.1.0`），iPhone 連進來時回 `SIWD` 加 iPhone 的 IP，之後原樣互轉，出錯回 `SIWE` 加訊息。Rust 版不用網頁給的網卡 IPv4。
-- **網頁連到小幫手**：經由 Dialer。模式 A 是 tailscale-web 加上區網裡的子網路由或出口節點；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。要用 TCP，不能用 UDP：iPhone 的 TCP 在小幫手那裡就結束了，UDP 掉的資料沒有人會重送。
+  - 兩個版本都在 Mac 上用假 iPhone 測過（`examples/pair_page.rs` 加 `fake_iphone.rs`）；Rust 的 Linux aarch64 版在 Debian 容器裡跑到 M4。Rust 版在 Termux（Android 的 musl 靜態執行檔、列網卡）和 WSL1 上還沒測過。
+  - 協定（第 1 版，`pair_host.rs` 開頭有格式）：網頁連上後先送 `SIWH`、版本、網卡 IPv4、announce 和 goodbye 兩包 mDNS；小幫手開始廣播時回 `SIWA` 加版本字串（Swift 版是 `1`，Rust 版是 `rust 0.1.0`），iPhone 連進來時回 `SIWD` 加 iPhone 的 IP，之後原樣互轉，出錯回 `SIWE` 加訊息。Rust 版不用網頁給的網卡 IPv4。
+- **網頁連到小幫手**：掃 QR code 開的頁面經 WebRTC 直接在區網連（上面）。輸入位址時經由 Dialer：模式 A 是 tailscale-web 加上區網裡的子網路由；模式 B 是 WISPProxy（任何 iPhone 連得到、又能上網的網路都行，見 [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy)）。兩種都是可靠的位元組串流（TCP，或 WebRTC 上 SCTP 的可靠 channel）：iPhone 的 TCP 在小幫手那裡就結束了，掉的資料要有人重送。
 - **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的 subnet router 涵蓋它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。
-  - 模式 A 要靠 subnet router：出口節點只負責上網流量，依 Tailscale 的文件和社群說法，它不會轉送到自己那一側的區網，所以 iPhone 自己當出口節點也到不了小幫手。最簡單的是小幫手那台 Linux 也裝 Tailscale，`tailscale set --advertise-routes=<它的網段>`，再到 admin console 核准這個 route；預設的 policy（全部允許）不用另外加規則。網頁的 tailscale-web 已經開著 accept-routes。
+  - 模式 A 要靠 subnet router：出口節點不會轉送到自己那一側的區網，所以 iPhone 自己當出口節點也到不了小幫手。2026-12-01 在 tailscale.com 的原始碼確認：節點廣告 `0.0.0.0/0`／`::/0` 時（`ipn/ipnlocal/local.go` 的 `updateFilterLocked`、`shrinkDefaultRoute`），它接收的目的地是整個網路扣掉自己網卡上的所有網段（IPv6 的 /64 也算，只留自己的位址），再扣掉 `removeFromDefaultRoute`（RFC 1918、169.254/16、多播、100.64/10、fe80::/10、ff00::/8、Tailscale 的 ULA）；`wgengine/filter` 在交給 netstack 之前就把其他的丟掉（"destination not allowed"），ACL 開成全部允許也沒用，只有另外廣告成 subnet route 才會放行，而 iOS 的 App 不能廣告 subnet route。iOS 出口節點也沒有 NAT66：TCP／UDP 由 netstack 收下再用 iPhone 自己的 socket 連出去，ICMP echo 是 iPhone 自己 ping 目標、成功後代為回覆。最簡單的是小幫手那台 Linux 也裝 Tailscale，`tailscale set --advertise-routes=<它的網段>`，再到 admin console 核准這個 route；預設的 policy（全部允許）不用另外加規則。網頁的 tailscale-web 已經開著 accept-routes。
   - 「在這裡配對」會從 tailscale-web 的路由表判斷小幫手的 IP 由哪個 subnet router 涵蓋，沒有的話直接說出來。
   - 備案（如果 Tailscale 怎樣都到不了區網）：把小幫手的功能做進 WISPProxy，網頁經 wss 叫它送 mDNS、並由它 listen 接 iPhone 的連線再反向轉給網頁。目前不做。
-- **小幫手要極簡、好移植**：只做兩件事，送 mDNS 封包和接兩條 TCP 互轉，不回報 IP 之類的資訊。這樣任何有 listen 能力和簡單 shell 的環境都能做：iPad 的 Swift Playgrounds、iSH、a-Shell 或 rootshell 這類 App；iOS 上缺的多播，可以用 Network Debugging 這類發包工具補上。網頁的小幫手位址可以寫成 `IP:埠`，給聽在別的埠的小幫手用。
+- **極簡模式**：小幫手的工作只有兩件事，送 mDNS 封包和接兩條 TCP 互轉，不回報 IP 之類的資訊。所以 iOS 上也能湊出來：一個能背景執行、有多播權限的發包 App 送網頁產生的 mDNS 封包，加一個跑 socat 的 App 接兩條 TCP。這條走輸入位址的 TCP 路線（網頁的小幫手位址可以寫成 `IP:埠`，給聽在別的埠的小幫手用），不用 WebRTC。
 - **配對後用哪個位址連 iPhone**：小幫手看到的是 iPhone 的 Wi-Fi IP，但模式 A 之後通常走 iPhone 在 tailnet 上的 100.x。「在這裡配對」可以先選好（預設是出口節點，如果它是 iOS 節點），沒選就存 Wi-Fi IP。
 - **網頁做的事**：產生 host 身分（Ed25519 金鑰、identifier、alt_irk）和配對碼，跑 pair-setup（SRP、TLV8、OPACK、金鑰交換），存成 RPPairing 檔（idevice 的格式，另外存 `peer_*` 欄位）。
 - **使用者在「設定」裡時，網頁要繼續跑**：從使用者的點擊開一個子母畫面小窗（canvas 畫面轉成 `<video>`），上面顯示配對碼和進度。

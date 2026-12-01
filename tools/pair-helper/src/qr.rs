@@ -36,8 +36,9 @@ pub fn render(text: &str, color: bool) -> Option<String> {
 
 /// The page's address for this helper: the Devices page with pairing open
 /// and the addresses to try ("helper=a,b,c"; the port only when it isn't
-/// 50891, with IPv6 in brackets then).
-pub fn page_link(site: &str, addrs: &[std::net::IpAddr], port: u16) -> String {
+/// 50891, with IPv6 in brackets then), and what the page needs to connect
+/// over WebRTC ("rtc=…", see `rtc::Offer`).
+pub fn page_link(site: &str, addrs: &[std::net::IpAddr], port: u16, rtc: Option<&str>) -> String {
     let list: Vec<String> = addrs
         .iter()
         .map(|a| match (a, port) {
@@ -47,7 +48,8 @@ pub fn page_link(site: &str, addrs: &[std::net::IpAddr], port: u16) -> String {
         })
         .collect();
     let base = site.trim_end_matches('/');
-    format!("{base}/#/devices?pair&helper={}", list.join(","))
+    let rtc = rtc.map(|r| format!("&rtc={r}")).unwrap_or_default();
+    format!("{base}/#/devices?pair&helper={}{rtc}", list.join(","))
 }
 
 #[cfg(test)]
@@ -61,12 +63,12 @@ mod tests {
             "2001:db8::10".parse().unwrap(),
         ];
         assert_eq!(
-            page_link("https://sideinstall.github.io/", &addrs, 50891),
+            page_link("https://sideinstall.github.io/", &addrs, 50891, None),
             "https://sideinstall.github.io/#/devices?pair&helper=192.168.1.10,2001:db8::10"
         );
         assert_eq!(
-            page_link("http://localhost:5173", &addrs, 50892),
-            "http://localhost:5173/#/devices?pair&helper=192.168.1.10:50892,%5B2001:db8::10%5D:50892"
+            page_link("http://localhost:5173", &addrs, 50892, Some("u.p.f")),
+            "http://localhost:5173/#/devices?pair&helper=192.168.1.10:50892,%5B2001:db8::10%5D:50892&rtc=u.p.f"
         );
     }
 
