@@ -538,6 +538,13 @@
     min-width: 0;
   }
 
+  /* A select narrows too, cutting its label short, before the row is
+     wider than the screen. */
+  .row select,
+  .send select {
+    min-width: 0;
+  }
+
   input,
   select,
   textarea {
@@ -588,7 +595,7 @@
   .segmented {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: 1fr;
+    grid-auto-columns: minmax(0, auto);
     margin: 0;
     padding: 2px;
     border: 0;

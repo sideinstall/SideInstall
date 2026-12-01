@@ -136,7 +136,7 @@
   /* Two-option segmented control built from native radio buttons. */
   .segmented {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 2px;
     margin: 0;
     padding: 2px;

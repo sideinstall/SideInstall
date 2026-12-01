@@ -72,6 +72,37 @@ body {
   color: var(--text);
   line-height: 1.45;
   -webkit-tap-highlight-color: transparent;
+  /* A long URL or identifier wraps instead of widening the page. */
+  overflow-wrap: break-word;
+}
+
+/*
+ * Nothing sets the page wider than the screen: the narrowest iPhones are
+ * 320 pt, and Dynamic Type makes text wider still. Form controls narrow with
+ * their box; a file input's own width (button and file name) is wider than
+ * a phone's column. Cards' grid items may shrink below their content, so a
+ * row of controls shares the width instead of pushing the card out.
+ */
+input:not([type="checkbox"], [type="radio"]),
+select,
+textarea,
+button {
+  max-width: 100%;
+}
+
+input[type="file"] {
+  width: 100%;
+}
+
+/* Prose and hints may hold a URL longer than the screen is wide. */
+p,
+small,
+li {
+  overflow-wrap: anywhere;
+}
+
+.card > * {
+  min-width: 0;
 }
 
 a {
@@ -103,6 +134,13 @@ textarea {
   background: var(--card);
   border-radius: var(--radius);
   padding: 16px;
+}
+
+/* iPhone SE (1st gen) and narrow split views: a little more room inside. */
+@media (max-width: 359px) {
+  .card {
+    padding: 12px;
+  }
 }
 
 .muted {
@@ -139,7 +177,9 @@ textarea {
 .segmented {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 1fr;
+  /* Each choice gets its label's width, then an equal share of what's left;
+     on a narrow screen they shrink and a long word wraps inside. */
+  grid-auto-columns: minmax(0, auto);
   margin: 0;
   padding: 2px;
   border: 0;
@@ -152,11 +192,15 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: center;
+  min-width: 0;
   min-height: var(--tap);
   padding: 0 6px;
   border-radius: 7px;
   font-size: 0.9rem;
   text-align: center;
+  overflow-wrap: anywhere;
+  -webkit-hyphens: auto;
+  hyphens: auto;
 }
 
 .segmented input {
