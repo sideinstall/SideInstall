@@ -15,6 +15,7 @@ import type {
 } from "../engine-client/protocol";
 import { t } from "../lib/i18n";
 import { app, saveState } from "../state/app-state.svelte";
+import { adoptedRecord, findSignedApps, liveSerials, type FoundApp } from "../state/adopt";
 import type { AppleRecord, AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
 import { sameAppleId } from "../state/store";
 
@@ -545,6 +546,7 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
         apple: apple.engineState,
         teamId: apple.teamId,
         certSerial: a.certSerial,
+        certSerials: a.certSerials,
         appIds: a.appIds.map((x) => ({ identifier: x.identifier })),
       },
       op,
@@ -561,6 +563,11 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
     return "refreshed";
   }
   await saveState();
+  if (a.origin.kind === "device") {
+    throw new Error(
+      t(r.needsReinstall === "certificate" ? "apps.foundCertGone" : "apps.foundAppIdGone", { name: a.name }),
+    );
+  }
   if (a.origin.kind === "file") {
     throw new Error(`${a.name} needs a full reinstall (${r.needsReinstall}), and it came from a file: install it again from the Install page.`);
   }
@@ -574,6 +581,77 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
     apple,
   );
   return "reinstalled";
+}
+
+// ---------------------------------------------------------------- apps found on the iPhone
+
+/** An app another sideloader installed, and whether Sideinstall can refresh it. */
+export interface FoundOnDevice extends FoundApp {
+  /** Its certificates still on the team: none = revoked; null = couldn't ask Apple. */
+  live: string[] | null;
+}
+
+export interface DeviceScan {
+  /** Apps signed by the team of an Apple ID here that Sideinstall doesn't know yet. */
+  found: FoundOnDevice[];
+  /** Teams not signed in here that signed apps on it: sign in with one to take them over. */
+  otherTeams: { teamId: string; teamName: string; apps: string[] }[];
+}
+
+/**
+ * Looks for apps on `device` that another sideloader (SideStore, AltStore,
+ * Xcode…) signed with one of this page's Apple IDs: their profiles say the
+ * team, App IDs and certificates. Asks Apple which of those certificates are
+ * still on the team.
+ */
+export async function scanDevice(device: DeviceRecord): Promise<DeviceScan> {
+  const s = state();
+  await connectDevice(device);
+  const apps = await engine.call("deviceListApps", { target: target(device) });
+  const profiles = await engine.call("deviceListProfiles", { target: target(device) });
+  const known = new Set(s.apps.filter((a) => a.deviceId === device.id).map((a) => a.bundleId));
+  const all = findSignedApps(apps, profiles, s.appleAccounts).filter((f) => !known.has(f.bundleId));
+  const onTeam = new Map<string, string[] | null>();
+  for (const f of all) {
+    if (!f.appleId || onTeam.has(f.appleId)) continue;
+    const apple = appleAccount(f.appleId);
+    if (!apple) continue;
+    try {
+      const r = await engine.call("appleCertificates", { state: apple.engineState, teamId: apple.teamId });
+      apple.engineState = r.state;
+      onTeam.set(f.appleId, r.certificates.map((c) => c.serial));
+    } catch (e) {
+      if (e instanceof EngineCallError && e.appleState) apple.engineState = e.appleState;
+      onTeam.set(f.appleId, null);
+    }
+  }
+  await saveState();
+  const found = all
+    .filter((f) => f.appleId)
+    .map((f) => {
+      const serials = onTeam.get(f.appleId!) ?? null;
+      return { ...f, live: serials ? liveSerials(f, serials) : null };
+    });
+  const others = new Map<string, { teamId: string; teamName: string; apps: string[] }>();
+  for (const f of all.filter((x) => !x.appleId)) {
+    const team = others.get(f.teamId) ?? { teamId: f.teamId, teamName: f.teamName, apps: [] };
+    team.apps.push(f.name);
+    others.set(f.teamId, team);
+  }
+  return { found, otherTeams: [...others.values()] };
+}
+
+/** Records the apps picked from a scan, so the Apps page refreshes them. */
+export async function adoptApps(device: DeviceRecord, picked: FoundOnDevice[]): Promise<AppRecord[]> {
+  const s = state();
+  const now = nowIso();
+  const records = picked
+    .filter((f) => f.appleId && f.live?.length !== 0)
+    .map((f) => adoptedRecord(f, device.id, f.appleId!, f.live, now));
+  const ids = new Set(records.map((r) => r.bundleId));
+  s.apps = [...s.apps.filter((a) => !(a.deviceId === device.id && ids.has(a.bundleId))), ...records];
+  await saveState();
+  return records;
 }
 
 /** Days left before `iso`, rounded down (negative once past). */

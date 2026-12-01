@@ -8,6 +8,7 @@
   import { app, saveState } from "../state/app-state.svelte";
   import type { AppRecord } from "../state/types";
   import { connectionReady, currentDevice, daysLeft, refreshApp } from "./actions";
+  import FoundApps from "./FoundApps.svelte";
 
   const s = $derived(app.state);
   const device = $derived(s ? currentDevice() : null);
@@ -103,6 +104,7 @@
           <div class="meta">
             <strong>{a.name}</strong>
             <span class="muted">{a.version} · {a.bundleId}</span>
+            {#if a.origin.kind === "device"}<span class="muted">{t("apps.foundNote")}</span>{/if}
             <span class:warn={daysLeft(a.expires) <= 2} class:bad={daysLeft(a.expires) < 0}>{expiryText(a.expires)}</span>
             {#if busy === a.bundleId}
               <ProgressView event={progress} />
@@ -121,6 +123,10 @@
         </li>
       {/each}
     </ul>
+  {/if}
+
+  {#if device && setup.apple}
+    <FoundApps {device} disabled={busy !== null} />
   {/if}
 </div>
 

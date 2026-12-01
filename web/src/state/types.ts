@@ -84,7 +84,9 @@ export interface AppIdRecord {
 export type IpaOrigin =
   | { kind: "url"; url: string }
   | { kind: "file"; fileName: string }
-  | { kind: "source"; sourceUrl: string; appBundleId: string; versionUrl: string };
+  | { kind: "source"; sourceUrl: string; appBundleId: string; versionUrl: string }
+  /** Found on the iPhone, installed by another sideloader: there's no IPA to reinstall. */
+  | { kind: "device" };
 
 export interface AppRecord {
   /** Installed bundle id (the main App ID's identifier). */
@@ -101,6 +103,11 @@ export interface AppRecord {
   expires: string;
   /** Serial of the certificate it was signed with (profile-only refresh needs it). */
   certSerial: string;
+  /**
+   * Found on the iPhone: other certificates it may have been signed with
+   * (its profile allows several, and the iPhone doesn't say which one).
+   */
+  certSerials?: string[];
   /** Email of the Apple ID it was signed with: refreshes use that one. Older records: none (the current one). */
   appleId?: string;
   origin: IpaOrigin;

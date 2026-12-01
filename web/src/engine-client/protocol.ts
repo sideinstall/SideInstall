@@ -231,9 +231,12 @@ export interface ProfileSummary {
   name?: string;
   appIdName?: string;
   teamIds?: string[];
+  teamName?: string;
   applicationIdentifier?: string;
   created?: string;
   expires?: string;
+  /** Development certificates it allows (hex serials). */
+  certSerials?: string[];
 }
 
 // ---- Apple (shapes from crates/siw-apple)
@@ -351,6 +354,8 @@ export interface RefreshRequest {
   apple: string;
   teamId: string;
   certSerial: string;
+  /** More certificates it may have been signed with: one of them all must be on the team. */
+  certSerials?: string[];
   appIds: { identifier: string }[];
 }
 

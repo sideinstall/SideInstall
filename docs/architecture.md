@@ -225,6 +225,11 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 | 續簽（完整重簽） | 約一個 IPA | 只有這三種情況才需要：憑證換了；權限對不上（例如重新註冊的 App ID 掉了 app group）；App 要更新 |
 | 更新 | 約一個 IPA | 來源有新版 → 下載 → 簽署 → 安裝 |
 
+- **接手別的工具裝的 App**（2026-12-01）：SideStore、AltStore、Xcode 用這裡登入的 Apple ID 簽的 App，可以在「App」頁的「其他工具裝的 App」交給這裡續簽。只換描述檔的續簽只要三樣東西，iPhone 上的描述檔全都寫著：團隊（TeamIdentifier）、App ID（主 App 和擴充功能的 application-identifier）、簽它的憑證（DeveloperCertificates，描述檔允許的那幾張之一）。所以條件是：
+  - 同一個團隊，也就是同一個 Apple ID（這裡要登入它）。跟 pairing file 無關，哪個工具配對的都行；也不需要安裝當時的其他資料。
+  - 簽它的那張開發憑證還沒被撤銷。iPhone 不說是哪一張，所以記下描述檔允許、而且還在團隊上的全部，續簽時有一張還在就行。在「裝置 › Apple ID」撤銷 SideStore 的憑證，它裝的 App 就打不開了，只換描述檔救不回來。
+  - App ID 還在 Apple 上。
+  - 這裡沒有它的 IPA，所以不能完整重簽；需要的時候要回原本的工具重裝，或在「安裝」頁用 IPA 重裝。
 - 上傳 .ipa，不要上傳展開的資料夾：位元組比較少，AFC 來回次數也少很多，中繼延遲高的時候差別很大。
 - 待研究：Xcode 和 ios-deploy 的增量安裝（`--app_deltas`，用 `ShadowParentKey`）只傳有改的檔案。idevice 沒有實作，協定要自己逆向。
 

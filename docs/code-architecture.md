@@ -220,7 +220,7 @@ interface VaultV1 {
 }
 ```
 
-上面是最早的設計；實際的格式在 `web/src/state/types.ts`。Apple ID 是一個清單（2026-12-01）：`appleAccounts`（每個帳號自己的 siw-apple 狀態、團隊和開發憑證）加上 `currentAppleId`（預設的那個，存 email）；裝置可以用 `appleId` 指定自己的；舊資料只有一個 `apple`，載入時自動轉成清單。每個 App 記下簽署它的 `appleId`，續簽用那個帳號，舊紀錄沒有就用目前的。匯入合併時只加進這裡沒有的帳號，這裡已有的保留自己的登入。
+上面是最早的設計；實際的格式在 `web/src/state/types.ts`。Apple ID 是一個清單（2026-12-01）：`appleAccounts`（每個帳號自己的 siw-apple 狀態、團隊和開發憑證）加上 `currentAppleId`（預設的那個，存 email）；裝置可以用 `appleId` 指定自己的；舊資料只有一個 `apple`，載入時自動轉成清單。每個 App 記下簽署它的 `appleId`，續簽用那個帳號，舊紀錄沒有就用目前的。匯入合併時只加進這裡沒有的帳號，這裡已有的保留自己的登入。從 iPhone 接手的 App（2026-12-01）`origin` 是 `{ kind: "device" }`（沒有 IPA，不能重裝），App ID 沒有 `appIdId`；描述檔允許好幾張憑證、又分不出是哪一張簽的時候，第一張放 `certSerial`，其他的放 `certSerials`。
 
 - **匯出格式**：`{ format: "siw-export", version: 1, encrypted, state: StateV1 }`，或加密時 `vault: <vault 信封>`。不含 IPA。匯出時可選不加密、密語、passkey，或兩者都設（任一個都能打開）。
 - **vault 信封**（`state/vault.ts`，2026-12-01 起第 2 版）：資料用一把隨機的 256 位元資料金鑰加密（AES-256-GCM，每次新的 IV）；資料金鑰依每一種解鎖方式各包一份，記在 `keys`（key slot，跟 LUKS 一樣）：
@@ -253,7 +253,8 @@ sequenceDiagram
 ```
 
 - 檢查點寫進 `StateV1.jobs`。斷線後，用 AFC 查已收到的大小，從那裡接著傳。
-- 續簽（只換描述檔）跳過簽署和 AFC，只走 Apple → misagent。
+- 續簽（只換描述檔）跳過簽署和 AFC，只走 Apple → misagent。`refreshApp` 的 `certSerials` 是「其中一張還在團隊上就行」，憑證序號比對時不分大小寫、忽略開頭的 0。
+- 接手別的工具裝的 App（`app/FoundApps.svelte`、`state/adopt.ts`、`actions.ts` 的 `scanDevice`／`adoptApps`）：installation_proxy 列 User App、misagent 列描述檔（`profile_summary` 帶出 `teamName` 和 `DeveloperCertificates` 的序號），每個 App ID 取最新的描述檔；bundle id 完全相同的是主 App，以它開頭（取最長的已安裝 bundle id）的是它的擴充功能。團隊是這裡某個 Apple ID 的才列出來，再問 Apple 哪些憑證還在，全被撤銷的不能選。
 
 ## 8. Apple 流量
 
@@ -400,7 +401,7 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 |---|---|---|---|
 | 配對（M0） | `pairViaHelper`、兩個小幫手、找配對埠（`findPairingPort`）、`DeviceSession`（RSD、列 App、描述檔） | 假 iPhone 到 M4（上一段） | 真 iPhone 的 M5、M6 和之後的連線 |
 | Apple 帳號（M1） | `siw-apple`：GrandSlam 登入、雙重認證（信任裝置、簡訊、語音、重送）、anisette v3、團隊、憑證、App ID、App Group、描述檔 | 單元測試；原生跑過幾個連 Apple 的測試（不登入） | 用測試 Apple ID 真的登入 |
-| 簽署和安裝（M2） | `siw-sign`：IPA 簽署（SHA-1 + SHA-256 CodeDirectory、CMS 加 WWDR 鏈）、CSR、p12；`installApp`、`refreshApp`（只換描述檔） | 單元測試；簽出來的檔案 `codesign` 結構檢查通過 | 裝到真 iPhone、打開、續簽 |
+| 簽署和安裝（M2） | `siw-sign`：IPA 簽署（SHA-1 + SHA-256 CodeDirectory、CMS 加 WWDR 鏈）、CSR、p12；`installApp`、`refreshApp`（只換描述檔）；接手別的工具裝的 App | 單元測試；簽出來的檔案 `codesign` 結構檢查通過；接手的畫面在瀏覽器裡用假的 engine 回應走過 | 裝到真 iPhone、打開、續簽；接手 SideStore 裝的 App 再續簽 |
 | 狀態和提醒（M3） | vault、匯出匯入、App 清單和到期倒數、`.ics`、`navigator.storage.persist()` | vitest 67 項 | Safari 上的 IndexedDB、OPFS |
 | 模式 A（M4 的一部分） | tailscale-web 0.1.18 在 Worker 裡跑，節點狀態存進 StateV1，出口節點選單，登入過就自動連回；IP 欄是選單（`app/HostPicker.svelte`）：模式 A 列 tailnet 節點（`worker/tailnet-peers.ts`，依裝置型號把 `iOS` 或 `tvOS` 節點排前面，預設填出口節點），Wisp／開發模式列 relay 的 `GET /api/peers`；不自動掃描；「中斷連線」換一個新的 Worker | 編譯、型別檢查 | 在 Safari 裡登入 Tailscale、經 DERP 連 iPhone |
 | 模式 B（M5） | WISPProxy：`--listen`、`--tls-cert`、`--acme`、`--tailnet`、`--dev` | `go test`、和 Rust `relay-config` 對同一份設定的互通測試 14 項、本機 `--dev` 端對端 | `--acme`、`--tailnet`、iPhone Safari 經 relay 安裝 |

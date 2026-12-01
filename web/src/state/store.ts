@@ -214,6 +214,7 @@ function sanitizeOrigin(x: unknown): IpaOrigin {
       };
     }
     if (x.kind === "file") return { kind: "file", fileName: str(x.fileName) };
+    if (x.kind === "device") return { kind: "device" };
   }
   return { kind: "file", fileName: "" };
 }
@@ -249,6 +250,7 @@ export function sanitizeApp(x: unknown, w: Warnings): AppRecord | null {
     removedExtensions: strArray(x.removedExtensions),
     expires: str(x.expires),
     certSerial: str(x.certSerial),
+    certSerials: Array.isArray(x.certSerials) ? strArray(x.certSerials) : undefined,
     origin: sanitizeOrigin(x.origin),
     icon: optStr(x.icon),
     installedAt: str(x.installedAt),

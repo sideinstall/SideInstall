@@ -193,10 +193,35 @@ pub fn profile_summary(profile: &[u8]) -> Json {
         "appIdName": d.get("AppIDName").and_then(|v| v.as_string()),
         "teamIds": d.get("TeamIdentifier").and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_string()).collect::<Vec<_>>()),
+        "teamName": d.get("TeamName").and_then(|v| v.as_string()),
         "applicationIdentifier": ents.and_then(|e| e.get("application-identifier")).and_then(|v| v.as_string()),
         "created": date_text(d.get("CreationDate")),
         "expires": date_text(d.get("ExpirationDate")),
+        "certSerials": certificate_serials(&d),
     })
+}
+
+/// Serials (hex, as Apple's certificate list shows them) of the development
+/// certificates a profile allows: the app it's for was signed with one of them.
+fn certificate_serials(d: &plist::Dictionary) -> Vec<String> {
+    d.get("DeveloperCertificates")
+        .and_then(|v| v.as_array())
+        .map(|certs| {
+            certs
+                .iter()
+                .filter_map(|c| c.as_data())
+                .filter_map(|der| siw_sign::certificate_info(der).ok())
+                .map(|(serial, _)| serial)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether two certificate serials (hex) are the same number: Apple's list
+/// and the certificate itself may differ in case and leading zeros.
+pub fn same_serial(a: &str, b: &str) -> bool {
+    let trim = |s: &str| s.trim().trim_start_matches('0').to_ascii_uppercase();
+    !a.trim().is_empty() && trim(a) == trim(b)
 }
 
 #[wasm_bindgen]
@@ -429,4 +454,40 @@ pub async fn find_pairing_port(dialer: JsDialer, host: String, hint: u16, on_pro
         }
     }
     Err(step_error("find_port", "not_found", format!("no RemotePairing service found on {host}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serials_compare_as_numbers() {
+        assert!(same_serial("0A1B", "a1b"));
+        assert!(same_serial("7F00", "7f00"));
+        assert!(!same_serial("7F00", "7F01"));
+        assert!(!same_serial("", ""));
+    }
+
+    #[test]
+    fn profile_summary_lists_its_certificates() {
+        let der = include_bytes!("../../siw-sign/assets/certs/AppleWWDRCAG3.cer").to_vec();
+        let (serial, _) = siw_sign::certificate_info(&der).unwrap();
+        let mut d = plist::Dictionary::new();
+        d.insert("UUID".into(), "u-1".into());
+        d.insert("TeamName".into(), "Team".into());
+        d.insert("TeamIdentifier".into(), plist::Value::Array(vec!["ABCDE12345".into()]));
+        d.insert("DeveloperCertificates".into(), plist::Value::Array(vec![plist::Value::Data(der), plist::Value::Data(vec![1, 2])]));
+        let mut ents = plist::Dictionary::new();
+        ents.insert("application-identifier".into(), "ABCDE12345.com.example.app.ABCDE12345".into());
+        d.insert("Entitlements".into(), plist::Value::Dictionary(ents));
+        let mut xml = vec![];
+        plist::to_writer_xml(&mut xml, &plist::Value::Dictionary(d)).unwrap();
+        // As misagent hands it over: the XML inside a CMS envelope.
+        let profile = [b"\x30\x80junk".as_slice(), &xml, b"\x00\x00tail"].concat();
+        let s = profile_summary(&profile);
+        assert_eq!(s["valid"], true);
+        assert_eq!(s["teamName"], "Team");
+        assert_eq!(s["applicationIdentifier"], "ABCDE12345.com.example.app.ABCDE12345");
+        assert_eq!(s["certSerials"], json!([serial]));
+    }
 }

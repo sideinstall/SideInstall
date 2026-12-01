@@ -70,6 +70,20 @@ describe("migrateState", () => {
     expect(migrateState({ ...defaultState(), appleAccounts: [apple], currentAppleId: "A@EXAMPLE.com" }).state.currentAppleId).toBe("A@EXAMPLE.com");
   });
 
+  it("keeps apps found on the iPhone as they are", () => {
+    const found = {
+      bundleId: "com.example.game.T",
+      appIds: [{ identifier: "com.example.game.T", appIdId: "", expires: null }],
+      certSerial: "0A1B",
+      certSerials: ["7C00", 5],
+      origin: { kind: "device" },
+    };
+    const { state } = migrateState({ ...defaultState(), apps: [found, { ...found, bundleId: "b", certSerials: undefined }] });
+    expect(state.apps[0].origin).toEqual({ kind: "device" });
+    expect(state.apps[0].certSerials).toEqual(["7C00"]);
+    expect(state.apps[1].certSerials).toBeUndefined();
+  });
+
   it("refuses newer versions and non-objects", () => {
     expect(() => migrateState({ version: 2 })).toThrow(StateFormatError);
     expect(() => migrateState("x")).toThrow(StateFormatError);

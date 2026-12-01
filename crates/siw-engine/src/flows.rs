@@ -426,7 +426,7 @@ async fn certificate(
         let p12 = B64.decode(&stored.p12).map_err(|e| json_error("certificate", e))?;
         let identity = siw_sign::identity_from_p12(&p12, &stored.password).map_err(|e| sign_error("certificate", e))?;
         let (serial, expires) = siw_sign::certificate_info(&identity.cert_der).map_err(|e| sign_error("certificate", e))?;
-        if on_team.iter().any(|c| c.serial.eq_ignore_ascii_case(&serial)) {
+        if on_team.iter().any(|c| device::same_serial(&c.serial, &serial)) {
             let record = json!({ "p12": stored.p12, "password": stored.password, "serial": serial,
                                  "expires": expires, "machineName": MACHINE_NAME, "new": false });
             return Ok((identity, record));
@@ -665,9 +665,11 @@ impl DeviceSession {
 
     /// Profile-only refresh: new profiles for the app's App IDs through
     /// misagent, nothing signed or uploaded. `request`: `{apple, teamId,
-    /// certSerial, appIds: [{identifier}]}`. Resolves `{apple, expires}` or
-    /// `{apple, needsReinstall: reason}` when the certificate or an App ID
-    /// is gone.
+    /// certSerial, certSerials?, appIds: [{identifier}]}`; `certSerials` are
+    /// other certificates it may have been signed with (an app found on the
+    /// iPhone: its profile allows several), and one of them all must still be
+    /// on the team. Resolves `{apple, expires}` or `{apple, needsReinstall:
+    /// reason}` when the certificate or an App ID is gone.
     #[wasm_bindgen(js_name = refreshApp)]
     pub fn refresh_app(&self, internet: JsDialer, request: String, on_event: Function) -> Promise {
         let inner = self.inner();
@@ -683,6 +685,8 @@ impl DeviceSession {
                 apple: String,
                 team_id: String,
                 cert_serial: String,
+                #[serde(default)]
+                cert_serials: Vec<String>,
                 app_ids: Vec<Id>,
             }
             let req: Req = serde_json::from_str(&request).map_err(|e| json_error("refresh_request", e))?;
@@ -692,7 +696,11 @@ impl DeviceSession {
                 let mut dev = Developer::new(&http, &mut state, &req.team_id);
                 emit(&on_event, json!({ "stage": "certificate" }));
                 let certs = dev.certificates().await.map_err(|e| apple_error("certificates", e))?;
-                Ok(if !certs.iter().any(|c| c.serial.eq_ignore_ascii_case(&req.cert_serial)) {
+                let signed_with = |serial: &str| {
+                    device::same_serial(serial, &req.cert_serial)
+                        || req.cert_serials.iter().any(|s| device::same_serial(serial, s))
+                };
+                Ok(if !certs.iter().any(|c| signed_with(&c.serial)) {
                     Err("certificate")
                 } else {
                     emit(&on_event, json!({ "stage": "app_ids" }));
