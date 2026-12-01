@@ -23,3 +23,5 @@ aes-gcm = "0.10"
 # examples/signin.rs: native TCP, a runtime, and the sign-in log.
 tokio = { workspace = true, features = ["net", "rt", "macros", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# Tests: a gzipped developer-services answer.
+flate2 = "1"

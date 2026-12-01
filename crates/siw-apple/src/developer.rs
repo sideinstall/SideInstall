@@ -205,13 +205,20 @@ async fn portal_headers(http: &Client, state: &mut AppleState) -> Result<Vec<(St
 
 /// A developer-services answer: its plist, or Apple's resultCode and words.
 pub(crate) fn read_reply(status: u16, body: &[u8]) -> Result<Dictionary, Error> {
+    // Signed in, Apple gzips answers unasked; siw-http undoes a labeled
+    // Content-Encoding, this catches an unlabeled one.
+    let unzipped;
+    let body = if body.starts_with(&[0x1f, 0x8b]) {
+        unzipped = siw_http::gunzip(body, siw_http::DEFAULT_MAX_BODY)
+            .map_err(|e| Error::Protocol(format!("developer services answered HTTP {status}, gzip that doesn't open: {e}")))?;
+        &unzipped[..]
+    } else {
+        body
+    };
     let reply: Dictionary = match plist::from_bytes(body) {
         Ok(d) => d,
         Err(_) if status == 401 || status == 403 => return Err(Error::NotSignedIn),
-        Err(_) => {
-            let text: String = String::from_utf8_lossy(body).chars().take(160).collect();
-            return Err(Error::Protocol(format!("developer services answered HTTP {status}: {text}")));
-        }
+        Err(_) => return Err(Error::Protocol(format!("developer services answered HTTP {status}: {}", describe(body)))),
     };
     let code = reply.get("resultCode").and_then(Value::as_signed_integer).unwrap_or(0);
     if code == 0 {
@@ -223,6 +230,17 @@ pub(crate) fn read_reply(status: u16, body: &[u8]) -> Result<Dictionary, Error> 
         return Err(Error::NotSignedIn);
     }
     Err(Error::Apple { code, message })
+}
+
+/// An unreadable answer for an error message: its start as text, or as hex
+/// when it isn't text.
+fn describe(body: &[u8]) -> String {
+    let head = &body[..body.len().min(160)];
+    if head.iter().all(|&b| b.is_ascii_graphic() || b.is_ascii_whitespace()) {
+        return String::from_utf8_lossy(head).into_owned();
+    }
+    let hex: Vec<String> = body.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    format!("{} bytes that aren't a plist, starting {}", body.len(), hex.join(" "))
 }
 
 impl crate::Developer<'_> {
@@ -482,6 +500,15 @@ mod tests {
         assert!(matches!(read_reply(200, expired), Err(Error::NotSignedIn)));
         assert!(matches!(read_reply(401, b"Unauthorized"), Err(Error::NotSignedIn)));
         assert!(matches!(read_reply(502, b"<html>"), Err(Error::Protocol(_))));
+        // Gzipped, unlabeled: read all the same.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, xml).unwrap();
+        assert!(read_reply(200, &gz.finish().unwrap()).is_ok());
+        // Binary that isn't a plist: described, not dumped.
+        match read_reply(200, &[0x9c, 0x00, 0xff, 0x41]) {
+            Err(Error::Protocol(m)) => assert!(m.ends_with("4 bytes that aren't a plist, starting 9c 00 ff 41"), "{m}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

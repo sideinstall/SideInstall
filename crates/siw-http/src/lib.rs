@@ -9,10 +9,13 @@
 //!
 //! Every request gets a fresh connection and says `Connection: close`
 //! (GrandSlam answers reused connections with 5xx). No compression is asked
-//! for, so bodies arrive as sent. Requests are HTTP/1.1 only (ALPN
+//! for, but a gzip or deflate `Content-Encoding` is undone anyway (Apple's
+//! developer services compress unasked); downloads stream as sent. Requests
+//! are HTTP/1.1 only (ALPN
 //! `http/1.1`). Roots: Mozilla's (webpki-roots) plus Apple Root CA and
 //! Apple Root CA - G3 (see `tls.rs`).
 
+mod coding;
 mod h1;
 mod time;
 mod tls;
@@ -26,6 +29,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 
+pub use coding::gunzip;
 pub use time::{random_bytes, sleep, timeout, unix_time_ms};
 pub use url::Url;
 pub use ws::{Message, WebSocket};
@@ -199,6 +203,7 @@ impl Client {
             let url = Url::parse(&req.url)?;
             let (head, mut body) = self.start(&req, &url).await?;
             let body = body.read_all(self.max_body).await?;
+            let (body, _) = coding::decode(&head.headers, body, self.max_body)?;
             Ok(Response { status: head.status, headers: head.headers, body })
         })
         .await
@@ -247,6 +252,11 @@ impl Client {
             let framing = h1::framing(&req.method, &head)?;
             let body = h1::Body::new(conn, framing).read_all(self.max_body).await?;
             trace('*', &format!("Received {} bytes of body ({} ms in all)", body.len(), since()));
+            let sent = body.len();
+            let (body, undone) = coding::decode(&head.headers, body, self.max_body)?;
+            if let Some(c) = undone {
+                trace('*', &format!("Decoded the {c} body: {sent} → {} bytes", body.len()));
+            }
             Ok(Response { status: head.status, headers: head.headers, body })
         })
         .await
@@ -355,6 +365,25 @@ mod tests {
             answers: list.iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect(),
             ..Default::default()
         })
+    }
+
+    #[tokio::test]
+    async fn send_undoes_gzip_in_chunks() {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(b"<plist><dict/></plist>").unwrap();
+        let gz = e.finish().unwrap();
+        let (a, b) = gz.split_at(gz.len() / 2);
+        let mut raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/x-xml-plist\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for part in [a, b] {
+            raw.extend(format!("{:x}\r\n", part.len()).bytes());
+            raw.extend_from_slice(part);
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(b"0\r\n\r\n");
+        let c = Rc::new(Canned { answers: [("a.test:80".to_string(), raw)].into(), ..Default::default() });
+        let r = Client::new(c).send(Request::post("http://a.test/listTeams.action", b"<plist/>".to_vec())).await.unwrap();
+        assert_eq!(r.text(), "<plist><dict/></plist>");
     }
 
     #[tokio::test]
