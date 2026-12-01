@@ -1,6 +1,6 @@
 <script lang="ts">
   // Get a pairing file: docs/architecture.md section 5.4. A LAN helper
-  // (tools/pair-helper, or pair-helper.swift on https://sideinstall.github.io)
+  // (https://github.com/sideinstall/PairingHelper)
   // sends the mDNS announcement and passes the iPhone's connection through;
   // the engine does the pairing itself. Opened from the helper's QR code, the
   // page reaches the helper over WebRTC, straight over the LAN; otherwise over
@@ -73,6 +73,8 @@
   const HELPERS = "https://sideinstall.github.io";
   const command = `curl -fsSL ${HELPERS}/helper.sh | sh`;
   const swiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
+  // Binaries are PairingHelper's release assets; helper.sh downloads them.
+  const WINDOWS_HELPER = "https://github.com/sideinstall/PairingHelper/releases/latest/download/pair-helper-windows-x86_64.exe";
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
   const helper = $derived(parseHostPort(helperHost, HELPER_PORT));
   const canStart = $derived(!running && (direct ? true : !!helper && connectionReady()));
@@ -291,7 +293,7 @@
     </div>
     <small class="muted">{t("pair.step1Hint")}</small>
     <p class="windows">
-      {t("pair.windows")}<a class="mono" href={`${HELPERS}/helper.exe`}>sideinstall.github.io/helper.exe</a>
+      {t("pair.windows")}<a class="mono" href={WINDOWS_HELPER}>pair-helper-windows-x86_64.exe</a>
       <br /><small class="muted">{t("pair.windowsHint")}</small>
     </p>
     <details>
@@ -301,7 +303,7 @@
       <p>
         <a href={`${HELPERS}/helper.sh`} target="_blank" rel="noopener">helper.sh</a> ·
         <a href={`${HELPERS}/pair-helper.swift`} target="_blank" rel="noopener">pair-helper.swift</a> ·
-        <a href="https://github.com/sideinstall/SideInstall/tree/main/tools/pair-helper" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
+        <a href="https://github.com/sideinstall/PairingHelper" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
       </p>
     </details>
   </section>

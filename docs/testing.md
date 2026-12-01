@@ -123,7 +123,7 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
    npm --workspace web run dev -- --host 0.0.0.0
    ```
 
-   - 小幫手是這個 repo 的 Rust 版（`cargo run -p siw-pair-helper -- --site http://<Mac 的 IP>:5173/`，QR code 才會指向開發用網站），或 sideinstall.github.io 裡的 `pair-helper.swift`（Mac、iPad）。都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。掃 Rust 版的 QR code 會經 WebRTC 直接連，不經 Wisp（第 15 節）；這一節測的是輸入位址、經 Wisp 的路線。
+   - 小幫手在 [PairingHelper](https://github.com/sideinstall/PairingHelper)：Rust 版在它的 clone 裡 `cargo run -- --site http://<Mac 的 IP>:5173/`（QR code 才會指向開發用網站），或 Swift 版 `swift swift/pair-helper.swift --site …`（Mac、iPad）。都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。掃 Rust 版的 QR code 會經 WebRTC 直接連，不經 Wisp（第 15 節）；這一節測的是輸入位址、經 Wisp 的路線。
    - `wispproxy --dev` 聽 `0.0.0.0:8790`，放行這台 Mac 所在的私有網段（49152–65535 埠：小幫手和 iPhone）、Apple 和 anisette 主機；只接受從 localhost 或 `http://<這台 Mac 的私有 IP>:5173` 載入的網頁。它不放行 127.0.0.1，小幫手的 IP 要填區網 IP。
 3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/settings`，連線方式選「開發用」，網址填 `ws://<Mac 的 IP>:8790/wisp/`。
 4. 到「裝置 › 在這裡配對」，填小幫手的 IP，按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
@@ -183,19 +183,21 @@ iPhone 自己當出口節點時，網頁經 tailscale-web 連不到小幫手的�
 
 ## 14. Rust 版小幫手
 
+原始碼、測試和建置都在 [PairingHelper](https://github.com/sideinstall/PairingHelper)（它的 README 有怎麼測）。在它的 clone 裡：
+
 ```bash
-cargo test -p siw-pair-helper
+cargo test
 ```
 
 ```bash
-sh scripts/build-pair-helper.sh
+sh scripts/build.sh
 ```
 
-- 建好的檔案在 `target/pair-helper-dist/`。`publish-site.sh` 會先跑這支，再放到網站的 `helper/`，`tools/pair-helper/install.sh` 放成網站的 `helper.sh`。
-- 在本機試安裝腳本，不從網站下載：`SIW_HELPER_BASE=file://$PWD/target/pair-helper-dist sh tools/pair-helper/install.sh --version`。
+- 建好的檔案在 `dist/`，發佈時放進 GitHub release（`gh release create`）。網站的 `helper.sh` 從最新的 release 下載。
+- 在本機試安裝腳本，不從 release 下載：`SIW_HELPER_BASE=file://$PWD/dist sh install.sh --version`。
 - QR code：小幫手啟動時印出的連結（QR code 下面那行）可以直接在瀏覽器打開，應該會打開「裝置 › 在這裡配對」、填好位址，並把其他位址列成按鈕。開發用網站加 `--site http://<Mac 的 IP>:5173/`。
 - Linux 版可以在 Docker 裡跑（要把 50890、50891 對應出來；容器裡的 mDNS 到不了實體網路，只能測連線那一段）。Docker Desktop 沒有分享專案所在的磁碟時（掛進去會是空資料夾），用 `docker create` 加 `docker cp` 把執行檔放進去。
-- Windows：這裡沒有 Windows 可以測，由 GitHub Actions（`.github/workflows/pair-helper.yml`）在 Linux、macOS、Windows（MSVC，和網站上 exe 用的 GNU 工具鏈）跑 `cargo test` 和 clippy。`tests/session.rs` 會啟動建好的執行檔，在 loopback 上走完一次：網頁的 hello、`SIWA`、iPhone 連進來、`SIWD`、兩個方向互傳資料。真的在 Windows 上點兩下、防火牆、SmartScreen 和多播到 iPhone，要在實機上測。本機要建 Windows 版得先裝 mingw-w64（`brew install mingw-w64`）。
+- Windows：這裡沒有 Windows 可以測，由 PairingHelper 的 GitHub Actions（`.github/workflows/ci.yml`）在 Linux、macOS、Windows（MSVC，和網站上 exe 用的 GNU 工具鏈）跑 `cargo test` 和 clippy。`tests/session.rs` 會啟動建好的執行檔，在 loopback 上走完一次：網頁的 hello、`SIWA`、iPhone 連進來、`SIWD`、兩個方向互傳資料。真的在 Windows 上點兩下、防火牆、SmartScreen 和多播到 iPhone，要在實機上測。本機要建 Windows 版得先裝 mingw-w64（`brew install mingw-w64`）。
 - WebRTC 的部分（`src/rtc`）：`cargo test` 裡的 `rtc::tests::a_browser_stack_connects_and_talks` 用 str0m 扮演瀏覽器，走完 ICE-lite、DTLS、SCTP，兩個方向各送幾 KB。str0m 會編 aws-lc（要 cmake），所以只在 Linux 和 macOS 跑，Windows 的 CI 跳過這個測試。瀏覽器上的測試見第 15 節。
 - 位址過濾：容器加 `--cap-add NET_ADMIN --sysctl net.ipv6.conf.default.disable_ipv6=0`，建兩張 dummy 網卡：一張 `multicast on`，加一個穩定的 IPv6、一個 `preferred_lft 0`（deprecated）的 IPv6 和一個 169.254 位址；另一張不開 multicast。小幫手只應該印出第一張的 IPv4 和穩定的 IPv6。2026-12-01 在 Debian 容器（x86_64 版）和 Mac 上測過。
 
@@ -205,7 +207,7 @@ Rust 版小幫手的 QR code 帶著 WebRTC 的 offer（`rtc=`），掃描打開�
 
 沒有 iPhone 時，在 Mac 上測：
 
-1. `npm --workspace web run dev`，再執行 `cargo run -p siw-pair-helper -- --site http://localhost:5173/`。
+1. `npm --workspace web run dev`，再在 PairingHelper 的 clone 裡執行 `cargo run -- --site http://localhost:5173/`。
 2. 在瀏覽器打開小幫手印出的連結（QR code 下面那行）。「2.」那一步應該顯示「從小幫手的 QR code 打開：會經 WebRTC 直接在區網連小幫手」和位址清單。
 3. 按「開始配對」。小幫手印出 `Page connected from … (WebRTC).` 和 `Announcing on …`，網頁顯示「已開始廣播」。
 4. 用第 10 節的假 iPhone 接著跑（`fake_iphone 127.0.0.1:50890 --pin-file <檔案>`，把網頁上的配對碼寫進那個檔案），應該跑到 M4（`missing string field remotepairing_udid`）。

@@ -7,7 +7,6 @@ into this repository from other projects.
 | Where | From | License | What |
 |---|---|---|---|
 | `crates/siw-engine/src/mdns.rs` | [barismd/BariStore](https://github.com/barismd/BariStore) `src/mdns.rs` | MIT | The pairable host's raw mDNS announcement: record layout (PTR, SRV, TXT, A in one response, cache-flush bits) and the name/record encoding |
-| `tools/pair-helper/src/dns.rs` | BariStore `src/mdns.rs` (through `crates/siw-engine/src/mdns.rs`) | MIT | The same announcement layout, written by the pairing helper |
 | `crates/siw-http` | BariStore `src/http.rs` | MIT | HTTP/1.1 client and WebSocket framing, adapted to rustls over caller-provided connections |
 | `crates/siw-apple` | BariStore `src/apple/*`, `src/srp.rs` | MIT | GrandSlam sign-in, two-factor, anisette v3 client, developer services, SRP |
 | `crates/siw-sign` | BariStore `src/sign/*`, `src/der.rs`, `src/icons.rs`, `src/apple/portal.rs` (key and CSR), `src/install.rs` (certificate chain, entitlements from the profile), Apple certificate assets | MIT | IPA reading and signing, CMS, PKCS#12, CSR, CgBI icons |
@@ -18,17 +17,7 @@ into this repository from other projects.
 
 The TLS trust store also includes `webpki-roots` (Mozilla's CA list, data under CDLA-Permissive-2.0).
 
-The pairing helper's binaries on the site (`helper/pair-helper-*`, built from
-`tools/pair-helper`, and `helper.exe`) contain socket2, qrcodegen, ctrlc,
-bitflags and cfg-if (MIT, or MIT / Apache-2.0); for the WebRTC link, RustCrypto's
-p256, ecdsa, elliptic-curve, aes-gcm, sha1, sha2, hmac and the crates they use
-(MIT / Apache-2.0), subtle (BSD-3-Clause), rand_core and getrandom
-(MIT / Apache-2.0); libc and nix on Linux and
-macOS, plus block2, dispatch2 and objc2 on macOS (MIT; dispatch2 also Zlib);
-windows-sys on Windows (MIT / Apache-2.0). The Linux builds link musl libc
-statically (MIT). The Windows build links MinGW-w64's startup code (ZPL 2.1
-and other permissive licenses) and libgcc (GPL with the GCC Runtime Library
-Exception) statically, and uses the system's Universal CRT.
+The pairing helper lives in [sideinstall/PairingHelper](https://github.com/sideinstall/PairingHelper), with its own notices (its `src/dns.rs` also follows BariStore's announcement layout).
 
 Libraries used as dependencies, not copied, are credited in
 [docs/code-architecture.md](docs/code-architecture.md) section 12. They include

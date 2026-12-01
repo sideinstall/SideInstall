@@ -67,7 +67,6 @@ SideInstall/
 │       ├── worker/            # Worker 進入點；Wisp、tailscale-web、開發橋接三種 dialer
 │       └── lib/               # 共用元件、i18n、子母畫面小窗
 ├── tools/
-│   ├── pair-helper/           # 配對小幫手的 Rust 版（mDNS 廣播、轉送 iPhone 的連線）；網站上的 helper.sh 下載它
 │   ├── dev-bridge/            # 開發用：WebSocket→TCP 橋接；--lan 讓同一個 Wi-Fi 的 iPhone 也能用
 │   └── bg-test/               # Safari 背景執行測試（音訊、子母畫面）
 └── docs/
@@ -320,7 +319,7 @@ sequenceDiagram
 | 前端 | Vite + TypeScript + Svelte 5 |
 | Rust → WASM | `wasm32-unknown-unknown`，用 wasm-bindgen；`wasm-pack build --target web` |
 | tailscale-web | 自己的 fork（`third_party/tailscale-web`，第 14 節的 C0），`scripts/build-tailscale.sh` 用 Go 編成 WASM，放在網站上 |
-| 配對小幫手 | `tools/pair-helper`（原生 Rust，不是 WASM；WebRTC 那段在 `src/rtc`，自己寫的 ICE-lite、DTLS 1.2 伺服器和 SCTP，加密用 RustCrypto）。`scripts/build-pair-helper.sh` 建 Linux x86_64／aarch64（musl 靜態，用 rust-lld 連結）、macOS universal 和 Windows x86_64（mingw-w64），路徑換掉、符號拿掉。GitHub Actions 在三個平台跑它的測試 |
+| 配對小幫手 | 在自己的 repo [sideinstall/PairingHelper](https://github.com/sideinstall/PairingHelper)（原生 Rust 和 Swift）。`publish-site.sh` 從旁邊的 clone（`../PairingHelper` 或 `$PAIRING_HELPER`）把 `install.sh` 和 Swift 版複製成網站的 `helper.sh`、`pair-helper.swift`；執行檔是它的 release |
 | 開發橋接 | S1 用 `tools/dev-bridge/bridge.mjs`：每條 TCP 連線開一個 WebSocket，只綁 127.0.0.1，只放行命令列給的 IP 和 49152–65535。其他頁面的「開發用」連線方式改走 WISPProxy 的 `wispproxy --dev`（Wisp，跟模式 B 同一套程式） |
 | 測試 | `cargo test`（原生，用假裝置）；vitest；用 Playwright 的 WebKit 跑端對端測試（跟 Safari 接近，但不完全一樣） |
 | 部署 | 靜態網站（Cloudflare Pages 或 GitHub Pages）。公開的 Wisp 中繼放在子網域的 Cloudflare Worker |
@@ -365,7 +364,6 @@ sequenceDiagram
 | SideStore、SideStep | AGPL-3.0 | 只參考，不沿用程式碼 |
 | unicorn（網頁內 anisette 用） | GPLv2 | 做成獨立的選用模組，主程式不連結它（第 8 節；[sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine)） |
 | BariStore | MIT | `mdns.rs` 和小幫手的 `dns.rs` 參考它的 mDNS 封包格式，授權文字在 `THIRD_PARTY_NOTICES.md` |
-| socket2、libc、windows-sys、qrcodegen、ctrlc、nix、RustCrypto（p256、ecdsa、aes-gcm、sha1、sha2、hmac 等）、subtle、getrandom、musl、MinGW-w64 執行環境（配對小幫手的執行檔） | MIT／Apache-2.0，subtle 是 BSD-3-Clause；MinGW-w64 的啟動程式碼是 ZPL-2.1 等寬鬆授權，libgcc 有 GCC Runtime Library Exception | 原生執行檔，Linux 版靜態連結 musl，列在 `THIRD_PARTY_NOTICES.md` |
 | Anisette.py | MIT | 網頁內 anisette 的參考實作 |
 | anisette-js | 沒有授權檔 | 只能參考，不沿用程式碼 |
 | Apple 的 `libCoreADI.so`、`libstoreservicescore.so` | Apple 專有 | 不放在我們的網站上；由使用者的瀏覽器直接從 Apple 下載 |
@@ -434,7 +432,7 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 ### 取得 pairing file 進度（2026-11-30）
 
 - [x] engine：`pairViaHelper`（`pair_host.rs`）用 idevice 0.1.68 的 `PairableHost` 跑 pair-setup。idevice 已經有完整的 responder（handshake、SRP 伺服器端、M1–M6、TXT 記錄、authTag），不用自己移植。mDNS 封包（`mdns.rs`）參考 BariStore 的格式（MIT）。
-- [x] 區網小幫手（網站 repo 的 `pair-helper.swift`，取代早期的 `pair-helper.py`；2026-12-01 加了 Rust 版 `tools/pair-helper`，同一天加上 WebRTC、砍掉 shell 版 `pair-helper.sh`）、「裝置」頁（`Pair.svelte`，配對碼顯示在子母畫面小窗，`lib/pip.ts`）。
+- [x] 區網小幫手（網站 repo 的 `pair-helper.swift`，取代早期的 `pair-helper.py`；2026-12-01 加了 Rust 版，同一天加上 WebRTC、砍掉 shell 版 `pair-helper.sh`，再連同 Swift 版搬到 [sideinstall/PairingHelper](https://github.com/sideinstall/PairingHelper)）、「裝置」頁（`Pair.svelte`，配對碼顯示在子母畫面小窗，`lib/pip.ts`）。
 - [x] 在 Mac 上用假 iPhone 跑通「網頁 → 橋接 → 小幫手」：macOS 的 mDNSResponder 收得到廣播，名稱、TXT、埠都對（`dns-sd -L`）；SRP 的 M1–M4 用網頁顯示的配對碼成功。
 - [x] 在 Mac 上用假 iPhone 跑通「網頁 → Worker → `wispproxy --dev` → Swift 小幫手」（內建瀏覽器，2026-11-30）。
 - [x] 在 Mac 上用假 iPhone 跑通「網頁 → WebRTC → Rust 小幫手」，內建瀏覽器（Chromium）和 iOS 模擬器的 Safari 都跑到 M4（2026-12-01）。

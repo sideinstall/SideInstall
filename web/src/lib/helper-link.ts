@@ -1,6 +1,6 @@
 // The pairing helper prints a QR code with a link to the Devices page, the
 // addresses it can be reached at, and what the page needs to connect to it
-// over WebRTC (tools/pair-helper/src/rtc):
+// over WebRTC (src/rtc in https://github.com/sideinstall/PairingHelper):
 //   https://sideinstall.github.io/#/devices?pair&helper=192.168.1.10,2001:db8::10&rtc=<ufrag>.<password>.<fingerprint>
 // (the port only when it isn't 50891, IPv6 then in brackets; the fingerprint
 // is the base64url SHA-256 of the helper's DTLS certificate).

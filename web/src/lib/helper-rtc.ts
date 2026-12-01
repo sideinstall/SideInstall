@@ -1,5 +1,5 @@
 // The page's direct link to the pairing helper on the LAN: a WebRTC data
-// channel (tools/pair-helper/src/rtc). The helper is ICE-lite; its offer comes
+// channel (src/rtc in sideinstall/PairingHelper). The helper is ICE-lite; its offer comes
 // from the QR code, so the page answers it and checks in, and the answer never
 // has to travel back. The channel is pre-negotiated (id 0) and carries the
 // same bytes a TCP connection to the helper would.
