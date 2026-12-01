@@ -14,7 +14,6 @@
     type AnisetteMode,
   } from "../state/settings";
   import { app } from "../state/app-state.svelte";
-  import AppleAccount from "./settings/AppleAccount.svelte";
   import ConnectionSettings from "./settings/ConnectionSettings.svelte";
   import DataSettings from "./settings/DataSettings.svelte";
   import NetDebug from "./settings/NetDebug.svelte";
@@ -29,7 +28,10 @@
 
 <div class="settings">
   <ConnectionSettings />
-  <AppleAccount />
+  <section class="card moved">
+    <h2>{t("apple.title")}</h2>
+    <p class="muted">{t("apple.moved")} <a href={`${href("devices")}?apple`}>{t("apple.goDevices")}</a></p>
+  </section>
 
   <section aria-labelledby="anisette-title">
     <h2 id="anisette-title">{t("anisette.title")}</h2>

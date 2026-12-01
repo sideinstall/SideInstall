@@ -48,15 +48,18 @@ function sampleState(): StateV1 {
   };
   s.devices = [device("d1", "2026-11-01T00:00:00Z")];
   s.currentDeviceId = "d1";
-  s.apple = {
-    email: "user@example.com",
-    name: "User",
-    teamId: "TEAM",
-    teamName: "Team",
-    freeAccount: true,
-    engineState: "{}",
-    certificate: { serial: "SERIAL", expires: "2027-11-30T00:00:00Z", machineName: "SIW", p12: "cDEy", p12Password: "pw" },
-  };
+  s.appleAccounts = [
+    {
+      email: "user@example.com",
+      name: "User",
+      teamId: "TEAM",
+      teamName: "Team",
+      freeAccount: true,
+      engineState: "{}",
+      certificate: { serial: "SERIAL", expires: "2027-11-30T00:00:00Z", machineName: "SIW", p12: "cDEy", p12Password: "pw" },
+    },
+  ];
+  s.currentAppleId = "user@example.com";
   s.apps = [app("d1", "com.example.a.TEAM", "2026-11-30T00:00:00Z")];
   s.sources = [{ url: "https://example.com/apps.json", name: "Example", fetchedAt: "2026-11-29T00:00:00Z", cache: { apps: [] } }];
   s.reminders.daysBefore = 2;
@@ -89,7 +92,7 @@ describe("export / import", () => {
     });
     const r = await importState(defaultState(), new Blob([text]), { mode: "replace", passphrase: "secret" });
     expect(r.state).toEqual(state);
-    expect(r.summary).toMatchObject({ mode: "replace", devices: { added: 1 }, apps: { added: 1 }, apple: true });
+    expect(r.summary).toMatchObject({ mode: "replace", devices: { added: 1 }, apps: { added: 1 }, apple: { added: 1 } });
   });
 
   it("locks an export with a passkey, or with either", async () => {
@@ -146,7 +149,8 @@ describe("export / import", () => {
 
   it("merges: adds new records, keeps the newer duplicate, keeps local preferences", () => {
     const current = sampleState();
-    current.apple = null;
+    current.appleAccounts = [{ ...current.appleAccounts[0], email: "Other@Example.com", engineState: "mine" }];
+    current.currentAppleId = "Other@Example.com";
     current.connection.tailscale.nodeState = undefined;
     const incoming = sampleState();
     incoming.settings.anisette.remote.serverUrl = "https://other.example.com";
@@ -172,14 +176,16 @@ describe("export / import", () => {
     expect(state.sources.map((s) => s.url)).toEqual(["https://example.com/apps.json", "https://other.example/apps.json"]);
     expect(state.settings.anisette.remote.serverUrl).toBe("https://ani.example.com");
     expect(state.reminders.daysBefore).toBe(2);
-    expect(state.apple?.email).toBe("user@example.com");
+    // Added the file's Apple ID; kept this one, and as current.
+    expect(state.appleAccounts.map((a) => a.email)).toEqual(["Other@Example.com", "user@example.com"]);
+    expect(state.currentAppleId).toBe("Other@Example.com");
     expect(state.connection.tailscale.nodeState).toEqual({ _machinekey: '"bWs="' });
     expect(summary).toEqual({
       mode: "merge",
       devices: { added: 1, updated: 1 },
       apps: { added: 1, updated: 0 },
       sources: { added: 1, updated: 1 },
-      apple: true,
+      apple: { added: 1 },
     });
   });
 

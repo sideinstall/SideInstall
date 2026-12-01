@@ -15,7 +15,8 @@ import type {
 } from "../engine-client/protocol";
 import { t } from "../lib/i18n";
 import { app, saveState } from "../state/app-state.svelte";
-import type { AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
+import type { AppleRecord, AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
+import { sameAppleId } from "../state/store";
 
 export function state(): StateV1 {
   if (!app.state) throw new Error("state not loaded");
@@ -259,56 +260,84 @@ async function rememberInfo(d: DeviceRecord, info: DeviceInfo) {
 
 // ---------------------------------------------------------------- Apple
 
-export function appleState(): string {
-  const s = state();
-  return s.apple?.engineState ?? s.appleDraft ?? "";
+/** The Apple ID with this email, if it's signed in here. */
+export function appleAccount(email: string): AppleRecord | null {
+  return state().appleAccounts.find((a) => sameAppleId(a.email, email)) ?? null;
 }
 
-/** Keeps the Apple state a failed engine call handed back, then rethrows. */
-async function keepAppleState(e: unknown): Promise<never> {
+/** The Apple ID new installs use (Devices › Apple ID), or null when there's none. */
+export function currentApple(): AppleRecord | null {
+  const s = state();
+  return (s.currentAppleId ? appleAccount(s.currentAppleId) : null) ?? s.appleAccounts[0] ?? null;
+}
+
+/**
+ * The siw-apple state a sign-in starts from: that account's own, else the
+ * unfinished sign-in's, else the current account's. Its anisette identity
+ * carries over, so this page is one machine with several Apple IDs, as a Mac
+ * would be.
+ */
+export function appleState(email?: string): string {
+  const s = state();
+  return (email ? appleAccount(email)?.engineState : undefined) ?? s.appleDraft ?? currentApple()?.engineState ?? "";
+}
+
+/** Keeps the Apple state a failed engine call handed back (for `email`'s account), then rethrows. */
+async function keepAppleState(e: unknown, email?: string): Promise<never> {
   if (e instanceof EngineCallError && e.appleState) {
-    const s = state();
-    if (s.apple) s.apple.engineState = e.appleState;
-    else s.appleDraft = e.appleState;
+    const account = email ? appleAccount(email) : null;
+    if (account) account.engineState = e.appleState;
+    else state().appleDraft = e.appleState;
     await saveState();
   }
   throw e;
 }
 
 /**
- * Signs in (two-factor prompts go to the handler set with
- * `engine.setPromptHandler`). Picks the only team, or the first free one;
- * returns the teams so the page can offer a choice.
+ * Signs in an Apple ID, new or again (two-factor prompts go to the handler
+ * set with `engine.setPromptHandler`), and makes it the current one. Picks
+ * the only team, or the first free one; returns the teams so the page can
+ * offer a choice.
  */
 export async function signIn(email: string, password: string): Promise<AppleTeam[]> {
   const s = state();
   const result = await engine
     .call("appleSignIn", {
-      state: appleState(),
+      state: appleState(email),
       email,
       password,
       anisetteServer: s.settings.anisette.remote.serverUrl,
     })
-    .catch(keepAppleState);
+    .catch((e) => keepAppleState(e, email));
   const team = result.teams.find((t) => t.free) ?? result.teams[0];
   if (!team) throw new Error("This Apple ID has no developer team.");
-  const keepCert = s.apple && s.apple.email === email && s.apple.teamId === team.id ? s.apple.certificate : null;
-  s.apple = {
+  const existing = appleAccount(email);
+  const record: AppleRecord = {
     email,
     name: `${result.account.first_name} ${result.account.last_name}`.trim(),
     teamId: team.id,
     teamName: team.name,
     freeAccount: team.free,
     engineState: result.state,
-    certificate: keepCert,
+    certificate: existing && existing.teamId === team.id ? existing.certificate : null,
   };
+  s.appleAccounts = existing ? s.appleAccounts.map((a) => (a === existing ? record : a)) : [...s.appleAccounts, record];
+  s.currentAppleId = record.email;
   delete s.appleDraft;
   await saveState();
   return result.teams;
 }
 
-export async function chooseTeam(team: AppleTeam) {
-  const a = state().apple;
+/** Picks which Apple ID new installs use. */
+export async function useAppleId(email: string) {
+  const a = appleAccount(email);
+  if (!a) return;
+  state().currentAppleId = a.email;
+  await saveState();
+}
+
+export async function chooseTeam(email: string, team: AppleTeam) {
+  const a = appleAccount(email);
   if (!a) return;
   if (a.teamId !== team.id) a.certificate = null;
   a.teamId = team.id;
@@ -317,15 +346,18 @@ export async function chooseTeam(team: AppleTeam) {
   await saveState();
 }
 
-export async function signOut() {
+/** Signs an Apple ID out and forgets it here. Apps it signed stay; refreshing them needs it again. */
+export async function signOut(email: string) {
   const s = state();
-  if (!s.apple) return;
+  const a = appleAccount(email);
+  if (!a) return;
   try {
-    s.apple.engineState = await engine.call("appleSignOut", { state: s.apple.engineState });
+    await engine.call("appleSignOut", { state: a.engineState });
   } catch {
     // Forget locally either way.
   }
-  s.apple = null;
+  s.appleAccounts = s.appleAccounts.filter((x) => x !== a);
+  if (s.currentAppleId && sameAppleId(s.currentAppleId, email)) s.currentAppleId = s.appleAccounts[0]?.email ?? null;
   await saveState();
 }
 
@@ -380,28 +412,30 @@ export interface InstallOptions {
   revokeSerial?: string | null;
 }
 
-/** Installs `ipa` on the current device and records it. */
+/** Installs `ipa` on the current device with the current Apple ID (or `apple`) and records it. */
 export async function installIpa(
   ipa: Uint8Array,
   origin: IpaOrigin,
   options: InstallOptions,
   onProgress: (e: ProgressEvent) => void,
+  account: AppleRecord | null = currentApple(),
 ): Promise<AppRecord> {
   const s = state();
   const device = currentDevice();
   if (!device) throw new Error("No device: add one on the Devices page.");
-  if (!s.apple) throw new Error("Not signed in: Settings › Apple ID.");
+  if (!account) throw new Error("No Apple ID: add one on the Devices page.");
+  const apple = account;
   await connectDevice(device);
 
   const info = await inspectIpa(ipa);
   const main = info.bundles.find((b) => b.kind === "app");
   const previous = s.apps.find((a) => a.deviceId === device.id && main && a.originalBundleId === main.bundle_id);
   const request: InstallRequest = {
-    apple: s.apple.engineState,
-    teamId: s.apple.teamId,
+    apple: apple.engineState,
+    teamId: apple.teamId,
     deviceUdid: device.udid,
     deviceName: device.name,
-    certificate: s.apple.certificate ? { p12: s.apple.certificate.p12, password: s.apple.certificate.p12Password } : null,
+    certificate: apple.certificate ? { p12: apple.certificate.p12, password: apple.certificate.p12Password } : null,
     revokeSerial: options.revokeSerial ?? null,
     previous: previous ? previousBundleIds(previous) : null,
     removeExtensions: options.removeExtensions,
@@ -413,11 +447,11 @@ export async function installIpa(
   try {
     result = await engine
       .call("installApp", { target: target(device), ipa, request, op }, [ipa.buffer])
-      .catch(keepAppleState);
+      .catch((e) => keepAppleState(e, apple.email));
   } finally {
     done();
   }
-  return recordInstall(result, device, origin, options, previous);
+  return recordInstall(result, device, origin, options, previous, apple);
 }
 
 /** The previous install's bundle path → identifier map, from the record. */
@@ -432,9 +466,9 @@ async function recordInstall(
   origin: IpaOrigin,
   options: InstallOptions,
   previous: AppRecord | undefined,
+  apple: AppleRecord,
 ): Promise<AppRecord> {
   const s = state();
-  const apple = s.apple!;
   apple.engineState = r.apple;
   apple.certificate = {
     serial: r.certificate.serial,
@@ -458,6 +492,7 @@ async function recordInstall(
     installedAt: previous?.installedAt ?? nowIso(),
     refreshedAt: nowIso(),
     channel: previous?.channel,
+    appleId: apple.email,
     bundleIds: r.app.bundleIds,
   };
   if (options.displayName) record.name = options.displayName;
@@ -479,7 +514,15 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
   const s = state();
   const device = s.devices.find((d) => d.id === a.deviceId);
   if (!device) throw new Error("That app's device was removed.");
-  if (!s.apple) throw new Error("Not signed in: Settings › Apple ID.");
+  // The Apple ID that signed it (older records: the current one).
+  const apple = a.appleId ? appleAccount(a.appleId) : currentApple();
+  if (!apple) {
+    throw new Error(
+      a.appleId
+        ? `${a.name} was signed with ${a.appleId}, which isn't signed in here: add it on the Devices page.`
+        : "No Apple ID: add one on the Devices page.",
+    );
+  }
   await connectDevice(device);
   const { op, done } = engine.operation(onProgress);
   let r;
@@ -487,17 +530,18 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
     r = await engine.call("refreshApp", {
       target: target(device),
       request: {
-        apple: s.apple.engineState,
-        teamId: s.apple.teamId,
+        apple: apple.engineState,
+        teamId: apple.teamId,
         certSerial: a.certSerial,
         appIds: a.appIds.map((x) => ({ identifier: x.identifier })),
       },
       op,
-    }).catch(keepAppleState);
+    }).catch((e) => keepAppleState(e, apple.email));
   } finally {
     done();
   }
-  s.apple.engineState = r.apple;
+  apple.engineState = r.apple;
+  a.appleId ??= apple.email;
   if (!r.needsReinstall) {
     a.expires = r.expires ?? a.expires;
     a.refreshedAt = nowIso();
@@ -510,7 +554,13 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
   }
   const url = a.origin.kind === "url" ? a.origin.url : a.origin.versionUrl;
   const ipa = await downloadIpa(url, onProgress);
-  await installIpa(ipa, a.origin, { removeExtensions: a.removedExtensions.length > 0, displayName: null, increasedMemory: false }, onProgress);
+  await installIpa(
+    ipa,
+    a.origin,
+    { removeExtensions: a.removedExtensions.length > 0, displayName: null, increasedMemory: false },
+    onProgress,
+    apple,
+  );
   return "reinstalled";
 }
 

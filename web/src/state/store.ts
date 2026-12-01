@@ -47,7 +47,8 @@ export function defaultState(): StateV1 {
     connection: defaultConnection(),
     devices: [],
     currentDeviceId: null,
-    apple: null,
+    appleAccounts: [],
+    currentAppleId: null,
     apps: [],
     sources: [],
     reminders: { daysBefore: 1 },
@@ -181,6 +182,11 @@ function sanitizeCertificate(x: unknown): CertificateRecord | null {
   } as CertificateRecord;
 }
 
+/** Apple IDs are emails: compared without case. */
+export function sameAppleId(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 export function sanitizeApple(x: unknown): AppleRecord | null {
   if (!isObj(x) || !str(x.email)) return null;
   return {
@@ -247,6 +253,7 @@ export function sanitizeApp(x: unknown, w: Warnings): AppRecord | null {
     installedAt: str(x.installedAt),
     refreshedAt: str(x.refreshedAt, str(x.installedAt)),
     channel: optStr(x.channel),
+    appleId: optStr(x.appleId),
   } as AppRecord;
 }
 
@@ -327,8 +334,22 @@ export function migrateState(input: unknown): MigrationResult {
       ? raw.currentDeviceId
       : (devices[0]?.id ?? null);
   const reminders = isObj(raw.reminders) ? raw.reminders : {};
+  // One Apple ID (`apple`) became a list (2026-12-01).
+  let appleAccounts = dedupe(
+    sanitizeList(raw.appleAccounts, (v) => sanitizeApple(v), w),
+    (a) => a.email.toLowerCase(),
+  );
+  if (!Array.isArray(raw.appleAccounts) && "apple" in raw) {
+    const legacy = sanitizeApple(raw.apple);
+    appleAccounts = legacy ? [legacy] : [];
+    migrated = true;
+  }
+  const currentAppleId =
+    typeof raw.currentAppleId === "string" && appleAccounts.some((a) => sameAppleId(a.email, raw.currentAppleId as string))
+      ? raw.currentAppleId
+      : (appleAccounts[0]?.email ?? null);
 
-  const { version: _v, ...rest } = raw;
+  const { version: _v, apple: _apple, ...rest } = raw;
   const state: StateV1 = {
     ...(rest as Partial<StateV1>),
     version: 1,
@@ -336,7 +357,8 @@ export function migrateState(input: unknown): MigrationResult {
     connection: sanitizeConnection(raw.connection),
     devices,
     currentDeviceId,
-    apple: sanitizeApple(raw.apple),
+    appleAccounts,
+    currentAppleId,
     apps,
     sources,
     reminders: { ...reminders, daysBefore: int(reminders.daysBefore, 1, 0, 60) },

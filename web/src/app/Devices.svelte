@@ -1,6 +1,7 @@
 <script lang="ts">
   // The iPhones this app can install to, and adding one (pairing in the
-  // page, or a pairing file from another tool, as a file or pasted text).
+  // page, or a pairing file from another tool, as a file or pasted text);
+  // then the Apple IDs that sign the apps (AppleIds.svelte).
   import { errorText } from "../engine-client";
   import type { DeviceInfo } from "../engine-client/protocol";
   import { t } from "../lib/i18n";
@@ -8,6 +9,7 @@
   import { pairingBytesFromText } from "../state/pairing-text";
   import type { DeviceRecord } from "../state/types";
   import { connectDevice, importPairingFile, removeDevice } from "./actions";
+  import AppleIds from "./AppleIds.svelte";
   import HostPicker from "./HostPicker.svelte";
   import Pair from "./Pair.svelte";
 
@@ -41,6 +43,7 @@
   let addCard = $state<HTMLElement>();
   $effect(() => {
     if (addCard && /[?&](add|pair)\b/.test(location.hash)) addCard.scrollIntoView({ block: "start", behavior: "smooth" });
+    else if (/[?&]apple\b/.test(location.hash)) document.getElementById("apple-ids")?.scrollIntoView({ block: "start", behavior: "smooth" });
   });
 
   async function test(d: DeviceRecord) {
@@ -191,6 +194,9 @@
       <Pair onPaired={() => (adding = null)} />
     {/key}
   {/if}
+
+  <!-- "?apple": the Apps page's setup list sends people here to add one. -->
+  <AppleIds openAdd={/[?&]apple\b/.test(location.hash) && !s?.appleAccounts.length} />
 </div>
 
 <style>

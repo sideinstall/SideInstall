@@ -99,6 +99,8 @@ export interface AppRecord {
   expires: string;
   /** Serial of the certificate it was signed with (profile-only refresh needs it). */
   certSerial: string;
+  /** Email of the Apple ID it was signed with: refreshes use that one. Older records: none (the current one). */
+  appleId?: string;
   origin: IpaOrigin;
   /** Small PNG as a data: URL. */
   icon?: string;
@@ -124,7 +126,10 @@ export interface StateV1 {
   devices: DeviceRecord[];
   /** The device installs go to. */
   currentDeviceId: string | null;
-  apple: AppleRecord | null;
+  /** The Apple IDs signed in here (Devices › Apple ID), in the order added. */
+  appleAccounts: AppleRecord[];
+  /** The one new installs use (its email); null when there's none. */
+  currentAppleId: string | null;
   /**
    * siw-apple state from a sign-in that hasn't finished (it holds the
    * anisette identity a retry must reuse). SECRET.

@@ -15,7 +15,7 @@
     s && device ? s.apps.filter((a) => a.deviceId === device.id).sort((a, b) => a.expires.localeCompare(b.expires)) : [],
   );
   const setup = $derived(
-    s ? { connection: connectionReady(), device: !!device, apple: !!s.apple } : { connection: false, device: false, apple: false },
+    s ? { connection: connectionReady(), device: !!device, apple: s.appleAccounts.length > 0 } : { connection: false, device: false, apple: false },
   );
   const ready = $derived(setup.connection && setup.device && setup.apple);
 
@@ -69,7 +69,7 @@
           <a href={href("devices")}>{t("setup.device")}</a>
         </li>
         <li class:done={setup.apple}>
-          <a href={href("settings")}>{t("setup.apple")}</a>
+          <a href={`${href("devices")}?apple`}>{t("setup.apple")}</a>
         </li>
       </ol>
     </section>

@@ -7,7 +7,7 @@
   import { href } from "../lib/routes";
   import { app } from "../state/app-state.svelte";
   import type { AppRecord, IpaOrigin } from "../state/types";
-  import { connectionReady, currentDevice, downloadIpa, inspectIpa, installIpa } from "./actions";
+  import { connectionReady, currentApple, currentDevice, downloadIpa, inspectIpa, installIpa } from "./actions";
 
   /** Above this, warn: Safari on iPhone may run out of memory signing it in one piece. */
   const LARGE = 300 * 1024 * 1024;
@@ -32,7 +32,8 @@
 
   const s = $derived(app.state);
   const device = $derived(s ? currentDevice() : null);
-  const ready = $derived(!!s && connectionReady() && !!device && !!s.apple);
+  const apple = $derived(s ? currentApple() : null);
+  const ready = $derived(!!s && connectionReady() && !!device && !!apple);
   const extensions = $derived(info ? info.bundles.filter((b) => b.kind === "app_extension") : []);
 
   async function load(b: Uint8Array, o: IpaOrigin) {
@@ -163,7 +164,13 @@
         <span>{t("install.displayName")}</span>
         <input type="text" bind:value={displayName} placeholder={info.name} disabled={busy} />
       </label>
-      {#if s?.apple?.freeAccount}
+      {#if apple}
+        <p class="muted small">
+          {t("install.signWith", { email: apple.email })}
+          {#if (s?.appleAccounts.length ?? 0) > 1}<a href={`${href("devices")}?apple`}>{t("install.changeApple")}</a>{/if}
+        </p>
+      {/if}
+      {#if apple?.freeAccount}
         <p class="muted small">{t("install.freeLimits")}</p>
       {/if}
       <button class="button" type="button" disabled={!ready || busy} onclick={() => install()}>

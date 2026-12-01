@@ -57,6 +57,19 @@ describe("migrateState", () => {
     expect(state.devices[0].pairingPort).toBe(49152);
   });
 
+  it("turns the one Apple ID of older states into the list", () => {
+    const apple = { email: "a@example.com", name: "A", teamId: "T", teamName: "T", freeAccount: true, engineState: "{}", certificate: null };
+    const { state, migrated } = migrateState({ ...defaultState(), appleAccounts: undefined, currentAppleId: undefined, apple });
+    expect(state.appleAccounts.map((a) => a.email)).toEqual(["a@example.com"]);
+    expect(state.currentAppleId).toBe("a@example.com");
+    expect("apple" in state).toBe(false);
+    expect(migrated).toBe(true);
+    // A current one that isn't in the list falls back to the first.
+    const two = migrateState({ ...defaultState(), appleAccounts: [apple, { ...apple, email: "b@example.com" }], currentAppleId: "gone@x" });
+    expect(two.state.currentAppleId).toBe("a@example.com");
+    expect(migrateState({ ...defaultState(), appleAccounts: [apple], currentAppleId: "A@EXAMPLE.com" }).state.currentAppleId).toBe("A@EXAMPLE.com");
+  });
+
   it("refuses newer versions and non-objects", () => {
     expect(() => migrateState({ version: 2 })).toThrow(StateFormatError);
     expect(() => migrateState("x")).toThrow(StateFormatError);

@@ -220,6 +220,8 @@ interface VaultV1 {
 }
 ```
 
+上面是最早的設計；實際的格式在 `web/src/state/types.ts`。Apple ID 是一個清單（2026-12-01）：`appleAccounts`（每個帳號自己的 siw-apple 狀態、團隊和開發憑證）加上 `currentAppleId`（新安裝用的那個，存 email）；舊資料只有一個 `apple`，載入時自動轉成清單。每個 App 記下簽署它的 `appleId`，續簽用那個帳號，舊紀錄沒有就用目前的。匯入合併時只加進這裡沒有的帳號，這裡已有的保留自己的登入。
+
 - **匯出格式**：`{ format: "siw-export", version: 1, encrypted, state: StateV1 }`，或加密時 `vault: <vault 信封>`。不含 IPA。匯出時可選不加密、密語、passkey，或兩者都設（任一個都能打開）。
 - **vault 信封**（`state/vault.ts`，2026-12-01 起第 2 版）：資料用一把隨機的 256 位元資料金鑰加密（AES-256-GCM，每次新的 IV）；資料金鑰依每一種解鎖方式各包一份，記在 `keys`（key slot，跟 LUKS 一樣）：
   - 密語：PBKDF2-SHA256（600k 次，16 位元組 salt）推出 AES-GCM 金鑰。

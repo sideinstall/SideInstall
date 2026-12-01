@@ -8,7 +8,7 @@
 // It opens with a passphrase, a passkey for this site, or either (both set).
 // Imports also accept a bare StateV1 object or a bare vault envelope.
 
-import { migrateState, StateFormatError } from "./store";
+import { migrateState, sameAppleId, StateFormatError } from "./store";
 import type { AppRecord, DeviceRecord, SourceRecord, StateV1 } from "./types";
 import {
   isVaultEnvelope,
@@ -209,8 +209,8 @@ export interface ImportSummary {
   devices: { added: number; updated: number };
   apps: { added: number; updated: number };
   sources: { added: number; updated: number };
-  /** The Apple account was taken from the file. */
-  apple: boolean;
+  /** Apple IDs added from the file (one already here keeps its own sign-in). */
+  apple: { added: number };
 }
 
 function time(s: string | undefined): number {
@@ -270,7 +270,9 @@ export function mergeStates(current: StateV1, incoming: StateV1): { state: State
     // A newer record without a cached copy keeps the one we have.
     (cur, inc) => ({ ...cur, ...inc, cache: inc.cache ?? cur.cache }),
   );
-  const takeApple = !current.apple && !!incoming.apple;
+  // Apple IDs: the ones only the file has; one signed in here keeps its own session.
+  const newAccounts = incoming.appleAccounts.filter((a) => !current.appleAccounts.some((c) => sameAppleId(c.email, a.email)));
+  const appleAccounts = [...current.appleAccounts, ...newAccounts];
   const connection =
     !current.connection.tailscale.nodeState && incoming.connection.tailscale.nodeState
       ? {
@@ -283,7 +285,8 @@ export function mergeStates(current: StateV1, incoming: StateV1): { state: State
     connection,
     devices: devices.items,
     currentDeviceId: current.currentDeviceId ?? incoming.currentDeviceId ?? devices.items[0]?.id ?? null,
-    apple: takeApple ? incoming.apple : current.apple,
+    appleAccounts,
+    currentAppleId: current.currentAppleId ?? incoming.currentAppleId ?? appleAccounts[0]?.email ?? null,
     apps: apps.items,
     sources: sources.items,
   };
@@ -294,7 +297,7 @@ export function mergeStates(current: StateV1, incoming: StateV1): { state: State
       devices: { added: devices.added, updated: devices.updated },
       apps: { added: apps.added, updated: apps.updated },
       sources: { added: sources.added, updated: sources.updated },
-      apple: takeApple,
+      apple: { added: newAccounts.length },
     },
   };
 }
@@ -331,7 +334,7 @@ export async function importState(
         devices: { added: s.devices.length, updated: 0 },
         apps: { added: s.apps.length, updated: 0 },
         sources: { added: s.sources.length, updated: 0 },
-        apple: !!s.apple,
+        apple: { added: s.appleAccounts.length },
       },
     };
   }

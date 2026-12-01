@@ -197,6 +197,7 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 ## 6. Apple 帳號與簽署
 
 - **登入**：GSA SRP 加上雙重認證。工作階段存進 vault，使用者選了 pairing file 和憑證就能直接用，不必每次重新登入。
+- **多個 Apple ID**（2026-12-01，像 iLoader）：在「裝置」頁的「Apple ID」清單加入、切換、登出。安裝用「使用中」的那個，續簽用當初安裝那個 App 的帳號。新帳號登入時沿用目前的 anisette 身分，就像同一台 Mac 登入好幾個 Apple ID。
 - **anisette**：Apple 登入時要附上的裝置證明（`X-Apple-I-MD`、`X-Apple-I-MD-M` 等標頭），只有 Apple 自己的程式算得出來。
   - 網頁不能直接跑 Apple 的程式。M1 先向 anisette v3 伺服器取得，預設用公開的，設定裡可以改成自架的。
   - 設定 › Anisette 有兩個選項：「anisette 伺服器」填網址；「在本機算」填 Apple 函式庫的來源（預設是 Apple 自己的 APK）和模擬器的網址（預設是本站提供的版本）。
