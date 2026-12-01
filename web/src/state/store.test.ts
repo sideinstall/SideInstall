@@ -11,7 +11,7 @@ import {
   stateFromLegacy,
   toStoredForm,
 } from "./store";
-import { deriveVaultKey, open, sealWithKey } from "./vault";
+import { newVaultKey, open, sealWithKey, withPassphrase } from "./vault";
 
 describe("settings in stored form", () => {
   it("stores only what differs from the defaults", () => {
@@ -102,7 +102,7 @@ describe("StateStore", () => {
     const store = new StateStore(memoryKv());
     const s = defaultState();
     s.connection.mode = "dev";
-    const key = await deriveVaultKey("pw", { iterations: 1000 });
+    const key = await withPassphrase(newVaultKey(), "pw", { iterations: 1000 });
     await store.writeSealed(await sealWithKey(toStoredForm(s), key));
     const rec = await store.read();
     expect(rec?.plain).toBeUndefined();

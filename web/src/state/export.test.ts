@@ -92,6 +92,36 @@ describe("export / import", () => {
     expect(r.summary).toMatchObject({ mode: "replace", devices: { added: 1 }, apps: { added: 1 }, apple: true });
   });
 
+  it("locks an export with a passkey, or with either", async () => {
+    const state = sampleState();
+    const passkey = {
+      credentialId: "cred-X",
+      rpId: "sideinstall.github.io",
+      salt: new Uint8Array(32).fill(7),
+      output: new Uint8Array(32).fill(9),
+    };
+    const ask = async () => ({ credentialId: passkey.credentialId, output: passkey.output });
+
+    const onlyPasskey = JSON.stringify(await buildExport(state, { passkey }));
+    // Asked without a key: says what opens it.
+    await expect(importState(defaultState(), onlyPasskey, { mode: "replace" })).rejects.toMatchObject({
+      code: "needs_passphrase",
+      methods: { passphrase: false, passkeys: [{ credentialId: "cred-X" }] },
+    });
+    await expect(importState(defaultState(), onlyPasskey, { mode: "replace", passphrase: "x" })).rejects.toMatchObject({
+      code: "no_passphrase",
+    });
+    expect((await importState(defaultState(), onlyPasskey, { mode: "replace", passkey: ask })).state).toEqual(state);
+
+    const both = JSON.stringify(await buildExport(state, { passkey, passphrase: "secret", ...FAST }));
+    expect((await importState(defaultState(), both, { mode: "replace", passphrase: "secret" })).state).toEqual(state);
+    expect((await importState(defaultState(), both, { mode: "replace", passkey: ask })).state).toEqual(state);
+    const wrong = async () => ({ credentialId: "cred-X", output: new Uint8Array(32) });
+    await expect(importState(defaultState(), both, { mode: "replace", passkey: wrong })).rejects.toMatchObject({
+      code: "wrong_passkey",
+    });
+  });
+
   it("accepts a bare StateV1 and repairs it", async () => {
     const raw = sampleState() as unknown as Record<string, unknown>;
     raw.apps = [...(raw.apps as unknown[]), { name: "no bundle id" }, "junk"];

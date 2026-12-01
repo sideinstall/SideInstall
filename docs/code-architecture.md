@@ -220,11 +220,13 @@ interface VaultV1 {
 }
 ```
 
-- **匯出格式**：`{ format: "siw-export", version: 1, state: StateV1, vault: { kdf, salt, iv, ciphertext } }`。不含 IPA。
-- **vault 金鑰**：
-  - passkey 的 WebAuthn PRF：在主執行緒呼叫，用 HKDF 推出 AES-GCM 金鑰。
-  - 或使用者的密碼：PBKDF2，迭代次數記在檔頭。
-  - 金鑰設成不可匯出的 `CryptoKey` 傳給 Worker。閒置一段時間自動上鎖。
+- **匯出格式**：`{ format: "siw-export", version: 1, encrypted, state: StateV1 }`，或加密時 `vault: <vault 信封>`。不含 IPA。匯出時可選不加密、密語、passkey，或兩者都設（任一個都能打開）。
+- **vault 信封**（`state/vault.ts`，2026-12-01 起第 2 版）：資料用一把隨機的 256 位元資料金鑰加密（AES-256-GCM，每次新的 IV）；資料金鑰依每一種解鎖方式各包一份，記在 `keys`（key slot，跟 LUKS 一樣）：
+  - 密語：PBKDF2-SHA256（600k 次，16 位元組 salt）推出 AES-GCM 金鑰。
+  - passkey：這個網站的 passkey 的 WebAuthn PRF 輸出（`lib/passkey.ts`，要在主執行緒、由使用者點按觸發），經 HKDF-SHA256 推出 AES-GCM 金鑰。slot 記 RP ID、credential ID 和 PRF 的 salt；匯出檔每次用新的 salt。passkey 存在 iCloud 鑰匙圈，所以用它鎖的匯出檔能在同一個 iCloud 帳號的其他 Apple 裝置上、在這個網站打開。Safari 18 起支援 PRF。Safari 建立 passkey 時只回報支援 PRF、不給值（PRF 只在登入時算），而 WebKit 的每個 WebAuthn 請求都要使用者點按，所以在 Safari 上「加上 passkey」要按兩次（建立、啟用），沒有 passkey 時用 passkey 匯出也要按兩次「匯出」。還沒在真的 iPhone 上測過。
+  - 新增、更換、移除一種解鎖方式只改它自己的 slot，資料金鑰不換（跟 LUKS 一樣）；拿掉最後一種就改回不加密。
+  - 第 1 版（PBKDF2 金鑰直接加密資料）照樣能用密語打開，打開後以第 2 版寫回。
+  - 解鎖期間資料金鑰留在主執行緒的記憶體裡，存檔時不用再問。還沒做閒置自動上鎖。
 - 每個格式都有 `version` 欄位，載入時依序跑遷移。
 
 ## 7. 安裝流程

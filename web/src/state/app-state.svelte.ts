@@ -1,13 +1,14 @@
 // The app's persistent state as reactive Svelte state, saved to IndexedDB
-// (state/store.ts) and optionally sealed with a passphrase (state/vault.ts).
+// (state/store.ts) and optionally sealed (state/vault.ts), opened by a
+// passphrase, a passkey, or either.
 //
 // Usage:
 //   await initAppState();             // once, at startup (main thread)
 //   app.state!.apps.push(record);     // mutate; autosave writes it shortly after
 //   await saveState({ immediate: true }); // when a write must land now
 //
-// While a passphrase is set and the vault is locked, `app.state` is null and
-// `app.locked` is true; call `unlock(passphrase)`.
+// While encrypted and locked, `app.state` is null and `app.locked` is true;
+// call `unlock(passphrase)` or `unlockWithPasskey(ask)`.
 
 import { untrack } from "svelte";
 import {
@@ -22,12 +23,20 @@ import {
 import { memoryKv } from "./idb";
 import type { StateV1 } from "./types";
 import {
-  deriveVaultKey,
+  newVaultKey,
   open as openVault,
   openWithKey,
+  openWithPasskey,
   sealWithKey,
+  vaultMethods,
   VaultError,
   vaultStatus,
+  withoutMethod,
+  withPasskey,
+  withPassphrase,
+  type PasskeySecret,
+  type PasskeySlot,
+  type VaultEnvelope,
   type VaultKey,
   type VaultStatus,
 } from "./vault";
@@ -55,8 +64,10 @@ export const app = $state({
   status: "loading" as AppStatus,
   /** A passphrase is set and the state is not decrypted yet. */
   locked: false,
-  /** A passphrase is set (the record in IndexedDB is sealed). */
+  /** The record in IndexedDB is sealed. */
   encrypted: false,
+  /** What opens it: a passphrase; passkeys (their credential IDs). */
+  methods: { passphrase: false, passkeys: [] as string[] },
   /** Whether passphrase encryption works here (needs a secure context). */
   vault: vaultStatus() as VaultStatus,
   /** "memory": IndexedDB failed to open; nothing survives a reload. */
@@ -97,7 +108,14 @@ function setLoaded(state: StateV1, warnings: string[] = []): void {
   app.dirty = false;
 }
 
-function setLocked(): void {
+function setMethods(x: VaultEnvelope | VaultKey | null): void {
+  const m = x ? vaultMethods(x) : { passphrase: false, passkeys: [] };
+  app.methods = { passphrase: m.passphrase, passkeys: m.passkeys.map((p) => p.credentialId) };
+}
+
+/** Locks; `sealed` is the stored envelope, for what opens it. */
+function setLocked(sealed?: VaultEnvelope): void {
+  setMethods(sealed ?? vaultKey);
   vaultKey = null;
   persistedJson = null;
   app.state = null;
@@ -151,21 +169,25 @@ async function reloadFromStore(): Promise<void> {
   if (!rec) return;
   if (rec.sealed) {
     if (!vaultKey) {
-      // Another tab set a passphrase.
-      setLocked();
+      // Another tab turned encryption on.
+      setLocked(rec.sealed);
       return;
     }
     try {
       const { state, warnings } = migrateState(await openWithKey(rec.sealed, vaultKey));
+      // Same data key; another tab may have added or removed a way to open it.
+      if (rec.sealed.version === 2) vaultKey = { data: vaultKey.data, keys: rec.sealed.keys };
+      setMethods(vaultKey);
       setLoaded(state, warnings);
     } catch {
-      // Another tab changed the passphrase.
-      setLocked();
+      // Another tab started over with a new key.
+      setLocked(rec.sealed);
     }
     return;
   }
-  // Plain record; another tab may have removed the passphrase.
+  // Plain record; another tab may have turned encryption off.
   vaultKey = null;
+  setMethods(null);
   app.encrypted = false;
   const { state, warnings } = migrateState(rec.plain);
   setLoaded(state, warnings);
@@ -250,7 +272,7 @@ export function initAppState(opts: { autosave?: boolean } = {}): Promise<void> {
         setLoaded(state);
         await runWrite();
       } else if (rec.sealed) {
-        setLocked();
+        setLocked(rec.sealed);
         if (!app.vault.available) {
           app.error = {
             code: "vault_unavailable",
@@ -337,6 +359,7 @@ export async function resetAllData(): Promise<void> {
   await writeChain.catch(() => {});
   await store?.clear();
   vaultKey = null;
+  setMethods(null);
   app.encrypted = false;
   app.error = null;
   setLoaded(defaultState());
@@ -369,8 +392,7 @@ function requireVault(): void {
   if (!app.vault.available) throw new VaultError("unavailable", "Encryption needs a secure (https) page");
 }
 
-/** Decrypts the stored state. Throws VaultError("wrong_passphrase"). */
-export async function unlock(passphrase: string): Promise<void> {
+async function unlockWith(opener: (env: VaultEnvelope) => Promise<{ value: unknown; key: VaultKey }>): Promise<void> {
   requireVault();
   if (!store) throw new Error("initAppState() first");
   const rec = await store.read();
@@ -379,13 +401,27 @@ export async function unlock(passphrase: string): Promise<void> {
     await reloadFromStore();
     return;
   }
-  const { value, key } = await openVault(rec.sealed, passphrase);
+  const { value, key } = await opener(rec.sealed);
   vaultKey = key;
+  setMethods(key);
   const { state, warnings, migrated } = migrateState(value);
   app.encrypted = true;
   app.error = null;
   setLoaded(state, warnings);
-  if (migrated) await saveState({ immediate: true });
+  // A version 1 record is rewritten as version 2 (key slots).
+  if (migrated || rec.sealed.version === 1) await saveState({ immediate: true });
+}
+
+/** Decrypts the stored state. Throws VaultError("wrong_passphrase", "no_passphrase"). */
+export async function unlock(passphrase: string): Promise<void> {
+  await unlockWith((env) => openVault(env, passphrase));
+}
+
+/** Decrypts with a passkey; `ask` is lib/passkey.ts's passkeyOutput. */
+export async function unlockWithPasskey(
+  ask: (slots: PasskeySlot[]) => Promise<{ credentialId: string; output: Uint8Array }>,
+): Promise<void> {
+  await unlockWith((env) => openWithPasskey(env, ask));
 }
 
 /** Writes pending changes, then forgets the key and the decrypted state. */
@@ -395,21 +431,36 @@ export async function lock(): Promise<void> {
   setLocked();
 }
 
-/** Turns encryption on. The passphrase is needed after every reload. */
-export async function setPassphrase(passphrase: string): Promise<void> {
-  requireVault();
-  if (!app.state) throw new Error("State is not loaded");
-  if (app.encrypted) throw new Error("A passphrase is already set; use changePassphrase()");
-  const key = await deriveVaultKey(passphrase);
-  vaultKey = key;
-  app.encrypted = true;
+/** Saves under a changed key (null: unencrypted); undone if the save fails. */
+async function rekey(next: VaultKey | null): Promise<void> {
+  const previous = vaultKey;
+  const wasEncrypted = app.encrypted;
+  vaultKey = next;
+  app.encrypted = !!next;
+  setMethods(next);
   try {
     await saveState({ immediate: true });
   } catch (e) {
-    vaultKey = null;
-    app.encrypted = false;
+    vaultKey = previous;
+    app.encrypted = wasEncrypted;
+    setMethods(previous);
     throw e;
   }
+}
+
+function requireUnlocked(): void {
+  requireVault();
+  if (!app.state || app.locked) throw new Error("Unlock first");
+}
+
+/**
+ * Adds a passphrase (turning encryption on if it was off). With one already
+ * set, use changePassphrase().
+ */
+export async function setPassphrase(passphrase: string): Promise<void> {
+  requireUnlocked();
+  if (app.methods.passphrase) throw new Error("A passphrase is already set; use changePassphrase()");
+  await rekey(await withPassphrase(app.encrypted && vaultKey ? vaultKey : newVaultKey(), passphrase));
 }
 
 async function verifyPassphrase(passphrase: string): Promise<void> {
@@ -420,34 +471,33 @@ async function verifyPassphrase(passphrase: string): Promise<void> {
   await openVault(rec.sealed, passphrase);
 }
 
-/** Re-encrypts with a new passphrase (new salt). */
+/** Replaces the passphrase (new salt); passkeys keep working. */
 export async function changePassphrase(current: string, next: string): Promise<void> {
-  requireVault();
-  if (!app.encrypted || app.locked) throw new Error("Unlock first");
+  requireUnlocked();
+  if (!vaultKey) throw new Error("Not encrypted");
   await verifyPassphrase(current);
-  const previous = vaultKey;
-  vaultKey = await deriveVaultKey(next);
-  try {
-    await saveState({ immediate: true });
-  } catch (e) {
-    vaultKey = previous;
-    throw e;
-  }
+  await rekey(await withPassphrase(vaultKey, next));
 }
 
-/** Turns encryption off: the state is stored in plain form again. */
+/** Removes the passphrase; with no passkey left, the state is stored in plain form again. */
 export async function removePassphrase(current: string): Promise<void> {
-  requireVault();
-  if (!app.encrypted || app.locked) throw new Error("Unlock first");
+  requireUnlocked();
+  if (!vaultKey) throw new Error("Not encrypted");
   await verifyPassphrase(current);
-  const previous = vaultKey;
-  vaultKey = null;
-  app.encrypted = false;
-  try {
-    await saveState({ immediate: true });
-  } catch (e) {
-    vaultKey = previous;
-    app.encrypted = true;
-    throw e;
-  }
+  const next = withoutMethod(vaultKey, "passphrase");
+  await rekey(next.keys.length ? next : null);
+}
+
+/** Adds a passkey (lib/passkey.ts's createPasskeySecret), turning encryption on if it was off. */
+export async function addPasskey(secret: PasskeySecret): Promise<void> {
+  requireUnlocked();
+  await rekey(await withPasskey(app.encrypted && vaultKey ? vaultKey : newVaultKey(), secret));
+}
+
+/** Removes a passkey; with nothing left, the state is stored in plain form again. */
+export async function removePasskey(credentialId: string): Promise<void> {
+  requireUnlocked();
+  if (!vaultKey) throw new Error("Not encrypted");
+  const next = withoutMethod(vaultKey, { credentialId });
+  await rekey(next.keys.length ? next : null);
 }

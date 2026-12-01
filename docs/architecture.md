@@ -244,7 +244,7 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 | IPA | OPFS（在 Worker 裡用 `createSyncAccessHandle`），或 IndexedDB 的 Blob |
 
 - **匯出狀態**：一個 JSON，裡面包含 vault 和所有設定，但不含 IPA。每個 App 只記 bundle ID、版本、來源網址和 SHA-256；之後完整重簽時，再請使用者重新選檔或從來源下載。
-- **加密**：用 passkey 的 WebAuthn PRF，或使用者自訂的密碼（PBKDF2）。
+- **加密**：用 passkey 的 WebAuthn PRF，或使用者自訂的密語（PBKDF2），也可以兩個都設，任一個都能解鎖；匯出檔也一樣可以選（2026-12-01，格式見 code-architecture.md 第 6 節）。passkey 只能保護這個網頁自己存的資料：登入 Apple 一定要用密碼，因為 Xcode 用的 token 只能從 GrandSlam 的 SRP 拿到，而且瀏覽器不讓別的網站用 apple.com 的 passkey。
 - **清除風險**：
   - Safari 分頁的 script 可寫儲存空間，有 7 天的 ITP 清除規則。主畫面 App 不受這條限制，但它的儲存空間跟 Safari 分頁是分開的。
   - 要呼叫 `navigator.storage.persist()`。

@@ -5,11 +5,25 @@
 //   { format: "siw-export", version: 1, exportedAt, encrypted: false, state: StateV1 }
 //   { format: "siw-export", version: 1, exportedAt, encrypted: true,  vault: VaultEnvelope }
 // The envelope is the one the vault uses at rest; its plaintext is StateV1.
+// It opens with a passphrase, a passkey for this site, or either (both set).
 // Imports also accept a bare StateV1 object or a bare vault envelope.
 
 import { migrateState, StateFormatError } from "./store";
 import type { AppRecord, DeviceRecord, SourceRecord, StateV1 } from "./types";
-import { isVaultEnvelope, open as openVault, seal, VaultError, type VaultEnvelope } from "./vault";
+import {
+  isVaultEnvelope,
+  newVaultKey,
+  open as openVault,
+  openWithPasskey,
+  sealWithKey,
+  vaultMethods,
+  VaultError,
+  withPasskey,
+  withPassphrase,
+  type PasskeySecret,
+  type PasskeySlot,
+  type VaultEnvelope,
+} from "./vault";
 
 export const EXPORT_FORMAT = "siw-export";
 export const EXPORT_VERSION = 1;
@@ -35,18 +49,30 @@ export class ImportError extends Error {
   constructor(
     public code: ImportErrorCode,
     message: string,
+    /** For "needs_passphrase": what opens the file. */
+    public methods?: { passphrase: boolean; passkeys: PasskeySlot[] },
   ) {
     super(message);
     this.name = "ImportError";
   }
 }
 
+/** How to lock an export: a passphrase, a passkey's secret (lib/passkey.ts), or both. */
+export interface ExportLock {
+  passphrase?: string;
+  passkey?: PasskeySecret;
+  iterations?: number;
+}
+
+/** How to open an encrypted import. `passkey` asks the user (lib/passkey.ts). */
+export interface ImportUnlock {
+  passphrase?: string;
+  passkey?: (slots: PasskeySlot[]) => Promise<{ credentialId: string; output: Uint8Array }>;
+}
+
 // --- export -------------------------------------------------------------------
 
-export async function buildExport(
-  state: StateV1,
-  opts: { passphrase?: string; iterations?: number; now?: Date } = {},
-): Promise<ExportFileV1> {
+export async function buildExport(state: StateV1, opts: ExportLock & { now?: Date } = {}): Promise<ExportFileV1> {
   const base = {
     format: EXPORT_FORMAT,
     version: EXPORT_VERSION,
@@ -55,16 +81,16 @@ export async function buildExport(
   } as const;
   // Round-trip through JSON: drops proxies, undefined and functions.
   const plain = JSON.parse(JSON.stringify(state)) as StateV1;
-  if (opts.passphrase) {
-    return { ...base, encrypted: true, vault: await seal(plain, opts.passphrase, { iterations: opts.iterations }) };
+  if (opts.passphrase || opts.passkey) {
+    let key = newVaultKey();
+    if (opts.passphrase) key = await withPassphrase(key, opts.passphrase, { iterations: opts.iterations });
+    if (opts.passkey) key = await withPasskey(key, opts.passkey);
+    return { ...base, encrypted: true, vault: await sealWithKey(plain, key) };
   }
   return { ...base, encrypted: false, state: plain };
 }
 
-export async function exportText(
-  state: StateV1,
-  opts: { passphrase?: string; iterations?: number; now?: Date } = {},
-): Promise<string> {
+export async function exportText(state: StateV1, opts: ExportLock & { now?: Date } = {}): Promise<string> {
   return JSON.stringify(await buildExport(state, opts), null, 2) + "\n";
 }
 
@@ -76,12 +102,12 @@ export function exportFileName(now: Date = new Date(), encrypted = false): strin
 
 export async function exportBlob(
   state: StateV1,
-  opts: { passphrase?: string; now?: Date } = {},
+  opts: ExportLock & { now?: Date } = {},
 ): Promise<{ blob: Blob; fileName: string }> {
   const text = await exportText(state, opts);
   return {
     blob: new Blob([text], { type: "application/json" }),
-    fileName: exportFileName(opts.now, !!opts.passphrase),
+    fileName: exportFileName(opts.now, !!(opts.passphrase || opts.passkey)),
   };
 }
 
@@ -154,13 +180,21 @@ export async function parseImport(input: string | Blob | ArrayBuffer | Uint8Arra
   return fromPlainState(obj);
 }
 
-/** Decrypts an encrypted import. Throws VaultError("wrong_passphrase"). */
+/**
+ * Decrypts an encrypted import: with the passkey when one is given and the
+ * file has a passkey slot, else with the passphrase. Throws VaultError
+ * ("wrong_passphrase", "wrong_passkey", "no_passphrase").
+ */
 export async function decryptImport(
   parsed: ParsedImport,
-  passphrase: string,
+  unlock: string | ImportUnlock,
 ): Promise<{ state: StateV1; warnings: string[] }> {
   if (!parsed.encrypted) return { state: parsed.state, warnings: parsed.warnings };
-  const { value } = await openVault(parsed.envelope, passphrase);
+  const u = typeof unlock === "string" ? { passphrase: unlock } : unlock;
+  const { value } =
+    u.passkey && vaultMethods(parsed.envelope).passkeys.length
+      ? await openWithPasskey(parsed.envelope, u.passkey)
+      : await openVault(parsed.envelope, u.passphrase ?? "");
   const p = fromPlainState(value, parsed.exportedAt);
   if (p.encrypted) throw new ImportError("not_export", "Nested encryption is not supported");
   return { state: p.state, warnings: p.warnings };
@@ -268,20 +302,21 @@ export function mergeStates(current: StateV1, incoming: StateV1): { state: State
 /**
  * Parses, decrypts (if needed), migrates and applies an export file to
  * `current`. Returns the new state; the caller stores it (replaceState).
- * Throws ImportError("needs_passphrase") for an encrypted file without one.
+ * Throws ImportError("needs_passphrase", with what opens it) for an
+ * encrypted file given neither a passphrase nor a passkey.
  */
 export async function importState(
   current: StateV1,
   input: string | Blob | ArrayBuffer | Uint8Array,
-  opts: { mode: ImportMode; passphrase?: string },
+  opts: { mode: ImportMode } & ImportUnlock,
 ): Promise<{ state: StateV1; summary: ImportSummary; warnings: string[] }> {
   const parsed = await parseImport(input);
-  if (parsed.encrypted && !opts.passphrase) {
-    throw new ImportError("needs_passphrase", "The file is encrypted; enter its passphrase");
+  if (parsed.encrypted && !opts.passphrase && !opts.passkey) {
+    throw new ImportError("needs_passphrase", "The file is encrypted", vaultMethods(parsed.envelope));
   }
   let incoming: { state: StateV1; warnings: string[] };
   try {
-    incoming = await decryptImport(parsed, opts.passphrase ?? "");
+    incoming = await decryptImport(parsed, { passphrase: opts.passphrase, passkey: opts.passkey });
   } catch (e) {
     if (e instanceof VaultError || e instanceof ImportError) throw e;
     throw new ImportError("not_export", String((e as Error)?.message ?? e));

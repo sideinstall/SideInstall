@@ -3,7 +3,9 @@
   import { t } from "./lib/i18n";
   import { devNav, href, mainNav, parseRoute, type Route } from "./lib/routes";
   import { engine } from "./engine-client";
-  import { app, initAppState, saveState, unlock } from "./state/app-state.svelte";
+  import { app, initAppState, saveState, unlock, unlockWithPasskey } from "./state/app-state.svelte";
+  import { keyErrorText } from "./lib/key-errors";
+  import { passkeyOutput } from "./lib/passkey";
   import { applyConnection } from "./app/actions";
   import Apps from "./app/Apps.svelte";
   import Devices from "./app/Devices.svelte";
@@ -46,7 +48,17 @@
       await unlock(passphrase);
       passphrase = "";
     } catch (e) {
-      unlockError = e instanceof Error ? e.message : String(e);
+      unlockError = keyErrorText(e);
+    }
+  }
+
+  // Straight from the tap: WebAuthn needs the user's gesture.
+  async function passkeyUnlock() {
+    unlockError = null;
+    try {
+      await unlockWithPasskey(passkeyOutput);
+    } catch (e) {
+      unlockError = keyErrorText(e);
     }
   }
 
@@ -100,8 +112,15 @@
         <form class="card unlock" onsubmit={(e) => { e.preventDefault(); submitUnlock(); }}>
           <h2>{t("vault.locked")}</h2>
           <p class="muted">{t("vault.lockedHint")}</p>
-          <input type="password" bind:value={passphrase} autocomplete="current-password" placeholder={t("vault.passphrase")} />
-          <button class="button" type="submit" disabled={!passphrase}>{t("vault.unlock")}</button>
+          {#if app.methods.passkeys.length}
+            <button class="button" type="button" onclick={passkeyUnlock}>{t("vault.unlockPasskey")}</button>
+          {/if}
+          {#if app.methods.passphrase}
+            <input type="password" bind:value={passphrase} autocomplete="current-password" placeholder={t("vault.passphrase")} />
+            <button class="button" class:secondary={app.methods.passkeys.length > 0} type="submit" disabled={!passphrase}>
+              {t("vault.unlock")}
+            </button>
+          {/if}
           {#if unlockError}<p class="bad">{unlockError}</p>{/if}
         </form>
       {:else if app.status === "error" && !app.state}
