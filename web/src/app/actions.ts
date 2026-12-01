@@ -6,6 +6,7 @@ import type {
   AppleTeam,
   DeviceInfo,
   DeviceTarget,
+  EntitlementWish,
   InstallRequest,
   InstallResult,
   IpaInfo,
@@ -18,6 +19,7 @@ import { app, saveState } from "../state/app-state.svelte";
 import { adoptedRecord, findSignedApps, liveSerials, type FoundApp } from "../state/adopt";
 import type { AppleRecord, AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
 import { sameAppleId } from "../state/store";
+import { parseRelayLink } from "../lib/relay-rtc";
 
 export function state(): StateV1 {
   if (!app.state) throw new Error("state not loaded");
@@ -230,6 +232,8 @@ export async function networkPeers(): Promise<PeerList | null> {
 
 /** GET /api/peers next to the relay's /wisp/ (WISPProxy). Older relays have none: no list, no error. */
 async function relayPeers(wispUrl: string): Promise<PeerList> {
+  // Over the relay's WebRTC entry there is no HTTP to ask.
+  if (parseRelayLink(wispUrl)) return { source: "relay", peers: [], note: t("host.relayRtcNoList") };
   try {
     const api = new URL("../api/peers", wispUrl.replace(/^ws/i, "http"));
     const res = await fetch(api, { signal: AbortSignal.timeout(5000) });
@@ -415,10 +419,18 @@ export async function inspectIpa(bytes: Uint8Array): Promise<IpaInfo> {
   return engine.call("inspectIpa", { bytes: bytes.slice() });
 }
 
+/** The capabilities an IPA asks for that a profile doesn't always have, and what this team could do. */
+export async function entitlementOutlook(info: IpaInfo, freeAccount: boolean): Promise<EntitlementWish[]> {
+  const entitlements = info.bundles.filter((b) => b.kind !== "other").map((b) => b.entitlements);
+  return engine.call("entitlementOutlook", { entitlements, freeAccount });
+}
+
 // ---------------------------------------------------------------- install
 
 export interface InstallOptions {
   removeExtensions: boolean;
+  /** Keep the extensions but give them no App IDs: they use the main app's profile. */
+  shareMainProfile?: boolean;
   displayName: string | null;
   increasedMemory: boolean;
   /** Set when Apple had no room for a certificate and the user picked one to revoke. */
@@ -452,8 +464,10 @@ export async function installIpa(
     revokeSerial: options.revokeSerial ?? null,
     previous: previous ? previousBundleIds(previous) : null,
     removeExtensions: options.removeExtensions,
+    shareMainProfile: !options.removeExtensions && !!options.shareMainProfile,
     displayName: options.displayName,
     increasedMemory: options.increasedMemory,
+    freeAccount: apple.freeAccount,
   };
   const { op, done } = engine.operation(onProgress);
   let result: InstallResult;
@@ -498,6 +512,8 @@ async function recordInstall(
     deviceId: device.id,
     appIds: r.app.appIds.map((a) => ({ identifier: a.identifier, appIdId: a.appIdId, expires: a.expires })),
     removedExtensions: r.app.removedExtensions,
+    sharesMainProfile: r.app.sharesMainProfile || undefined,
+    capabilities: r.app.capabilities?.map((c) => ({ name: c.name, outcome: c.outcome, detail: c.detail })),
     expires: r.app.expires ?? new Date(Date.now() + 7 * 86400_000).toISOString(),
     certSerial: r.app.certSerial,
     origin,
@@ -577,7 +593,12 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
   await installIpa(
     ipa,
     a.origin,
-    { removeExtensions: a.removedExtensions.length > 0, displayName: null, increasedMemory: false },
+    {
+      removeExtensions: a.removedExtensions.length > 0,
+      shareMainProfile: a.sharesMainProfile,
+      displayName: null,
+      increasedMemory: false,
+    },
     onProgress,
     apple,
   );

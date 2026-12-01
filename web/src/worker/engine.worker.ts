@@ -16,8 +16,10 @@ import init, {
   httpDebug,
   initLogging,
   inspectIpa,
+  entitlementOutlook,
   inspectPairingFile,
   openDeviceSession,
+  pairPackets,
   pairPrepare,
   pairRaw,
   pairViaHelper,
@@ -29,7 +31,7 @@ import init, {
 } from "../engine-pkg/siw_engine";
 import { bridgeDialer } from "./bridge-dialer";
 import { portDialer } from "./port-dialer";
-import { wispDialer, type WispDialer } from "./wisp-dialer";
+import { portTransport, wispDialer, wispDialerOver, type WispDialer, type WispUdpSocket } from "./wisp-dialer";
 import * as tailscale from "./tailscale-dialer";
 import type {
   DeviceTarget,
@@ -65,13 +67,40 @@ function codeError(code: string, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
+/** A relay link for its WebRTC entry ("…?relay=ip:port,…&rtc=ufrag.pwd.fingerprint"), not a ws(s):// URL. */
+export function isRtcLink(url: string): boolean {
+  return /[?&#]relay=/.test(url) && /[?&]rtc=/.test(url);
+}
+
+// The main thread opens WebRTC connections (RTCPeerConnection exists only
+// there) and hands each data channel over as a MessagePort.
+let nextRtcRequest = 1;
+const rtcRequests = new Map<number, { resolve: (port: MessagePort) => void; reject: (e: Error) => void }>();
+
+function requestRtcPort(link: string): Promise<MessagePort> {
+  const requestId = nextRtcRequest++;
+  return new Promise<MessagePort>((resolve, reject) => {
+    rtcRequests.set(requestId, { resolve, reject });
+    emit({ type: "rtcOpen", requestId, link });
+  });
+}
+
 function wisp(url: string): WispDialer {
   let d = wispDialers.get(url);
   if (!d) {
-    d = wispDialer(url);
+    d = isRtcLink(url)
+      ? wispDialerOver(async () => portTransport(await requestRtcPort(url)), "the relay (WebRTC)")
+      : wispDialer(url);
     wispDialers.set(url, d);
   }
   return d;
+}
+
+/** The Wisp relay the connection settings name, if any. */
+function currentWisp(): WispDialer | null {
+  if (connection?.mode === "wisp" && connection.wispUrl) return wisp(connection.wispUrl);
+  if (connection?.mode === "dev" && connection.devUrl) return wisp(connection.devUrl);
+  return null;
 }
 
 /** The dialer for everything: the iPhone, the helper, Apple, downloads. */
@@ -246,8 +275,10 @@ const MDNS_GROUP = "224.0.0.251";
  * listen, a local VPN of our own).
  */
 async function pairDirect(hostName: string): Promise<string> {
+  const relay = currentWisp();
+  if (relay) return pairDirectWisp(relay, hostName);
   if (connection?.mode !== "tailscale" || !tailscaleStarted) {
-    throw codeError("unsupported", "Direct pairing needs a connection that can listen for the iPhone: today only Tailscale (Settings › Connection).");
+    throw codeError("unsupported", "Direct pairing needs a connection that can listen for the iPhone: a Wisp relay with the socket extension, or Tailscale (Settings › Connection).");
   }
   const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
   let take: ((sock: JsSocket) => void) | null = null;
@@ -279,12 +310,74 @@ async function pairDirect(hostName: string): Promise<string> {
     onEvent(JSON.stringify({ stage: "advertising", helper: "direct", hostName }));
     const accepted = await withTimeout(iphone, WAIT_DEVICE_MS, "the iPhone");
     clearInterval(timer);
-    return await pairRaw({ dial: async () => accepted }, prepared.identity, address, listener.port, onEvent);
+    return await pairRaw({ dial: async () => accepted }, prepared.identity, address, listener.port, "", onEvent);
   } finally {
     clearInterval(timer);
     if (udp) {
       if (goodbye) await udp.write(goodbye).catch(() => {});
       udp.close();
+    }
+    listener.close();
+  }
+}
+
+/** Where the iPhone connects when the relay can have that port. */
+const DEVICE_PORT = 50890;
+/** Seconds a relay-sent announcement holds (it is repeated every 2 s). */
+const ANNOUNCE_TTL = 120;
+
+/**
+ * Direct through a Wisp relay with the socket extension: the relay's host
+ * listens for the iPhone and sends the announcement on each of its LAN
+ * interfaces, each with that interface's own address, all through generic
+ * listen and UDP operations its rules allow.
+ */
+async function pairDirectWisp(relay: WispDialer, hostName: string): Promise<string> {
+  const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
+  if (!(await relay.hasSockets())) {
+    throw codeError("unsupported", "This relay can't listen or send UDP: it needs WISPProxy with the socket extension and allow.listen / allow.udp rules.");
+  }
+  const lan = (await relay.interfaces())
+    .filter((i) => i.lan)
+    .map((i) => ({ name: i.name, ipv4: i.addrs.map((a) => a.split("/")[0]).filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) }))
+    .filter((i) => i.ipv4.length > 0);
+  if (lan.length === 0) throw codeError("no_lan", "The relay's host has no LAN interface (up, multicast, with a private IPv4) to announce on.");
+
+  const listener = await relay.listen("", DEVICE_PORT).catch(() => relay.listen("", 0));
+  const sockets: Array<{ udp: WispUdpSocket; announce: Uint8Array; goodbye: Uint8Array }> = [];
+  let timer: ReturnType<typeof setInterval> | undefined;
+  try {
+    const prepared = JSON.parse(pairPrepare(hostName, lan[0].ipv4[0], listener.port)) as { identity: string };
+    for (const iface of lan) {
+      // A short TTL: if this page is closed, nothing sends the goodbye.
+      const packets = JSON.parse(pairPackets(prepared.identity, iface.ipv4[0], listener.port, ANNOUNCE_TTL)) as {
+        announce: string;
+        goodbye: string;
+      };
+      const udp = await relay.udp("", 0);
+      udp.setMulticastInterface(iface.name);
+      udp.setMulticastTtl(255);
+      sockets.push({ udp, announce: decodeBase64(packets.announce), goodbye: decodeBase64(packets.goodbye) });
+    }
+    const announceAll = () =>
+      Promise.all(sockets.map((s) => s.udp.sendTo(MDNS_GROUP, 5353, s.announce)));
+    try {
+      await announceAll();
+    } catch (e) {
+      throw codeError("mdns_failed", `The relay didn't send the mDNS announcement: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    timer = setInterval(() => void announceAll().catch(() => {}), 2000);
+    emit({ type: "log", line: `announcing on the relay's ${lan.map((i) => i.name).join(", ")}; the iPhone connects to port ${listener.port}` });
+    onEvent(JSON.stringify({ stage: "advertising", helper: "relay", hostName }));
+    const accepted = await withTimeout(listener.accept(), WAIT_DEVICE_MS, "the iPhone");
+    clearInterval(timer);
+    listener.close();
+    return await pairRaw({ dial: async () => accepted.socket }, prepared.identity, accepted.address, listener.port, accepted.address, onEvent);
+  } finally {
+    clearInterval(timer);
+    for (const s of sockets) {
+      await s.udp.sendTo(MDNS_GROUP, 5353, s.goodbye).catch(() => {});
+      s.udp.close();
     }
     listener.close();
   }
@@ -456,7 +549,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
     case "pairRaw": {
       const { identity, host, port } = req.params;
       const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
-      return JSON.parse(await pairRaw(dialer(), identity, host, port, onEvent));
+      return JSON.parse(await pairRaw(dialer(), identity, host, port, "", onEvent));
     }
     case "pairDirect":
       return JSON.parse(await pairDirect(req.params.hostName));
@@ -499,8 +592,24 @@ async function handle(req: EngineRequest): Promise<unknown> {
     case "answerPrompt":
       answer(req.params.promptId, req.params.answer);
       return null;
+    case "rtcPort": {
+      const pending = rtcRequests.get(req.params.requestId);
+      rtcRequests.delete(req.params.requestId);
+      if (pending) {
+        if (req.params.port) pending.resolve(req.params.port);
+        else pending.reject(codeError("rtc_failed", req.params.error ?? "no WebRTC connection to the relay"));
+      }
+      return null;
+    }
+    case "relayCaps": {
+      const relay = currentWisp();
+      if (!relay) return { sockets: false };
+      return { sockets: await relay.hasSockets().catch(() => false) };
+    }
     case "inspectIpa":
       return JSON.parse(inspectIpa(req.params.bytes));
+    case "entitlementOutlook":
+      return JSON.parse(entitlementOutlook(JSON.stringify(req.params.entitlements), req.params.freeAccount));
     case "fetchBytes":
       return fetchBytes(dialer(), req.params.url, progress(req.params.op));
     case "fetchText":

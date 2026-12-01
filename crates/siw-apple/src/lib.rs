@@ -15,6 +15,7 @@
 //! Apple does not see a new machine on the next try).
 
 mod anisette;
+pub mod capabilities;
 mod developer;
 mod gsa;
 mod quirks;

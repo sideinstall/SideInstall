@@ -144,6 +144,13 @@ pub fn inspect_ipa(ipa: &[u8]) -> Result<IpaInfo, Error> {
     inspect::inspect(ipa)
 }
 
+/// The entitlements a provisioning profile grants (its Entitlements
+/// dictionary; empty when it has none).
+pub fn profile_entitlements(profile: &[u8]) -> Result<plist::Dictionary, Error> {
+    let p = profile::profile_plist(profile).map_err(Error::Profile)?;
+    Ok(p.get("Entitlements").and_then(plist::Value::as_dictionary).cloned().unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleSign {
     /// As in [`BundleInfo::path`].
@@ -158,6 +165,12 @@ pub struct BundleSign {
     /// dictionary), e.g. ALTAppGroups for SideStore/AltStore/LiveContainer.
     #[serde(default)]
     pub info_additions: Option<String>,
+    /// `profile` is the main app's, not one for this bundle (an extension
+    /// without an App ID of its own, as SideStore's "Use Main Profile"):
+    /// the bundle keeps `new_bundle_id` but is signed with that profile's
+    /// entitlements as they are, application-identifier included.
+    #[serde(default)]
+    pub main_profile: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,8 +229,12 @@ pub fn sign_ipa(
             continue;
         }
         let p = profile::profile_plist(&entry.profile).map_err(|e| Error::Profile(format!("{path}: {e}")))?;
-        let entitlements = profile::entitlements(&p, &team, &entry.new_bundle_id, &identity.cert_der)
-            .map_err(|e| Error::Profile(format!("{path}: {e}")))?;
+        let entitlements = if entry.main_profile {
+            profile::shared_entitlements(&p, &team, &identity.cert_der)
+        } else {
+            profile::entitlements(&p, &team, &entry.new_bundle_id, &identity.cert_der)
+        }
+        .map_err(|e| Error::Profile(format!("{path}: {e}")))?;
         let info_additions = match entry.info_additions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(xml) => Some(bundle::read_info(xml.as_bytes())
                 .ok_or_else(|| Error::Plist(format!("{path}: info_additions is not a plist dictionary")))?),

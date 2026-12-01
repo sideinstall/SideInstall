@@ -163,6 +163,11 @@ impl Identity {
     /// The announcement and the goodbye for a host the iPhone reaches at
     /// `address`:`port`.
     pub fn packets(&self, address: std::net::IpAddr, port: u16) -> (Vec<u8>, Vec<u8>) {
+        self.packets_ttl(address, port, TTL)
+    }
+
+    /// As `packets`, with the announcement's TTL in seconds.
+    pub fn packets_ttl(&self, address: std::net::IpAddr, port: u16, ttl: u32) -> (Vec<u8>, Vec<u8>) {
         let txt = self.host_info.mdns_txt_records(self.pairing_file.identifier());
         let announcement = Announcement {
             instance: self.pairing_file.identifier(),
@@ -171,7 +176,7 @@ impl Identity {
             port,
             txt: &txt,
         };
-        (announcement.packet(TTL), announcement.packet(0))
+        (announcement.packet(ttl), announcement.packet(0))
     }
 
     /// As text, for the page to hold between `pairPrepare` and `pairRaw`
@@ -329,6 +334,20 @@ pub fn pair_prepare(host_name: String, address: String, device_port: u16) -> Res
     .to_string())
 }
 
+/// The announcement and goodbye of an identity from `pairPrepare` for
+/// another address: a listener reachable on several interfaces announces
+/// each one's own address there. `ttl`: seconds the announcement holds; a
+/// sender that may vanish without its goodbye (a page that is closed) wants
+/// a short one and repeats it. Resolves with JSON text `{announce,
+/// goodbye}` (base64).
+#[wasm_bindgen(js_name = pairPackets)]
+pub fn pair_packets(identity: String, address: String, device_port: u16, ttl: u32) -> Result<String, JsValue> {
+    let address = parse_ip(&address, "announce_address")?;
+    let identity = Identity::from_text(&identity)?;
+    let (announce, goodbye) = identity.packets_ttl(address, device_port, ttl);
+    Ok(json!({ "announce": B64.encode(announce), "goodbye": B64.encode(goodbye) }).to_string())
+}
+
 /// The iPhone's first bytes, put back in front of the rest of its stream.
 #[derive(Debug)]
 struct Prefixed<S> {
@@ -374,13 +393,15 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Prefixed<S> {
 /// connects, with `identity` from `pairPrepare`: a relay the user set up
 /// (socat between `host`:`port` and the port in the announcement), or a
 /// connection the worker accepted itself (Direct; then `dialer` hands that
-/// one over). Events as `pairViaHelper`'s; the iPhone's IP isn't known.
+/// one over). Events as `pairViaHelper`'s. `device_ip`: the iPhone's address when the
+/// caller knows it (a listener saw it connect), else empty.
 #[wasm_bindgen(js_name = pairRaw)]
 pub async fn pair_raw(
     dialer: JsDialer,
     identity: String,
     host: String,
     port: u16,
+    device_ip: String,
     on_event: js_sys::Function,
 ) -> Result<String, JsValue> {
     let dialer = Dialer::new(dialer);
@@ -403,8 +424,8 @@ pub async fn pair_raw(
     };
     first.truncate(n);
     tracing::info!("the iPhone is on the relay's other end");
-    emit(&on_event, json!({ "stage": "device_connected", "deviceIp": "" }));
-    accept_pairing(Prefixed { first, at: 0, inner: stream }, identity, "", &on_event).await
+    emit(&on_event, json!({ "stage": "device_connected", "deviceIp": device_ip }));
+    accept_pairing(Prefixed { first, at: 0, inner: stream }, identity, &device_ip, &on_event).await
 }
 
 #[cfg(test)]

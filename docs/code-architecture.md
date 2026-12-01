@@ -83,7 +83,7 @@ SideInstall/
 |---|---|---|
 | `siw-net` | `Dialer`；`JsDialer`（呼叫 JS 的 Wisp、tailscale-web 或開發橋接）；把 JS 串流轉成 idevice 的 `ReadWrite` | wasm-bindgen |
 | `siw-http` | HTTP/1.1 客戶端，TLS 在 WASM 裡自己做（rustls + rustls-rustcrypto，根憑證是 webpki-roots 加 Apple Root CA）；下載串流；WebSocket（anisette v3 的 provisioning） | rustls、tokio-rustls |
-| `siw-apple` | GrandSlam 登入、雙重認證、anisette v3、開發者服務（團隊、裝置、憑證、App ID、app group、描述檔、Increased Memory Limit）。狀態全部放在 `AppleState`，由網頁存進 vault | siw-http |
+| `siw-apple` | GrandSlam 登入、雙重認證、anisette v3、開發者服務（團隊、裝置、憑證、App ID、app group、描述檔、Increased Memory Limit）、哪個 entitlement 由哪個 capability 給（`capabilities.rs`）。狀態全部放在 `AppleState`，由網頁存進 vault | siw-http |
 | `siw-sign` | 讀 IPA（bundle、權限、圖示）、在記憶體裡重新簽署（CodeDirectory、CMS、CodeResources）、金鑰和 CSR、PKCS#12 | rsa、zip |
 | `siw-engine` | 對外的 API：配對（`pair_host.rs`）、裝置工作階段（`device.rs`：配對驗證、tunnel、RSD、AFC、installation_proxy、misagent、找配對埠）、安裝和續簽流程（`flows.rs`，App ID 命名規則照 BariStore 的 install.rs） | 上面全部、idevice |
 

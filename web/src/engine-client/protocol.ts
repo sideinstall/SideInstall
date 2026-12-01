@@ -76,7 +76,13 @@ export type EngineRequest = { id: number } & (
   | { method: "appleCertificates"; params: { state: string; teamId: string } }
   | { method: "appleRevokeCertificate"; params: { state: string; teamId: string; serial: string } }
   | { method: "answerPrompt"; params: { promptId: number; answer: SecondFactorAnswer } }
+  /** The main thread's answer to an `rtcOpen` event: the channel's port (transferred), or why not. */
+  | { method: "rtcPort"; params: { requestId: number; port?: MessagePort; error?: string } }
+  /** What the configured Wisp relay can do beyond connecting out. */
+  | { method: "relayCaps"; params: Record<string, never> }
   | { method: "inspectIpa"; params: { bytes: Uint8Array } }
+  /** What an IPA's entitlements ask for, and what this team could give it. */
+  | { method: "entitlementOutlook"; params: { entitlements: (string | null)[]; freeAccount: boolean } }
   | { method: "fetchBytes"; params: { url: string; op: string } }
   | { method: "fetchText"; params: { url: string } }
   | { method: "installApp"; params: { target: DeviceTarget; ipa: Uint8Array; request: InstallRequest; op: string } }
@@ -129,7 +135,9 @@ export type EngineEvent =
   | { type: "progress"; op: string; event: ProgressEvent }
   | { type: "prompt"; promptId: number; prompt: SecondFactorPrompt }
   | { type: "tailscale"; event: TailscaleEvent }
-  | { type: "net"; event: NetEvent };
+  | { type: "net"; event: NetEvent }
+  /** The worker needs a WebRTC data channel to the relay at `link`: answer with `rtcPort`. */
+  | { type: "rtcOpen"; requestId: number; link: string };
 
 /**
  * Settings › Network debug: what happens on a netcat session or a curl
@@ -318,6 +326,28 @@ export interface IpaBundle {
   app_groups: string[];
 }
 
+/**
+ * Before installing, per capability an IPA asks for: "enable" (the install
+ * turns it on), "needs_paid" (free accounts can't have it), "manual" (needs
+ * setup this app doesn't do), "restricted" (Apple's approval or Apple's own
+ * apps only), "app_groups" (its own group IDs belong to its developer),
+ * "unknown".
+ */
+export interface EntitlementWish {
+  entitlement: string;
+  name: string;
+  outlook: "enable" | "needs_paid" | "manual" | "restricted" | "app_groups" | "unknown";
+}
+
+/** After installing: what came of a capability the IPA asked for. */
+export interface CapabilityResult {
+  entitlement: string;
+  name: string;
+  outcome: "enabled" | "refused" | "needs_paid" | "manual" | "restricted" | "app_groups" | "unknown" | "missing";
+  /** Apple's answer, for "refused". */
+  detail?: string;
+}
+
 export interface IpaInfo {
   name: string;
   version: string;
@@ -337,8 +367,12 @@ export interface InstallRequest {
   /** Bundle path → identifier from the previous install. */
   previous?: Record<string, string> | null;
   removeExtensions: boolean;
+  /** Extensions without App IDs of their own: signed with the main app's profile. */
+  shareMainProfile?: boolean;
   displayName?: string | null;
   increasedMemory: boolean;
+  /** Capabilities only paid teams get aren't asked for. */
+  freeAccount?: boolean;
 }
 
 export interface InstallResult {
@@ -359,6 +393,10 @@ export interface InstallResult {
     appIds: { identifier: string; appIdId: string; expires: string | null }[];
     bundleIds: Record<string, string>;
     removedExtensions: string[];
+    /** The extensions were signed with the main app's profile. */
+    sharesMainProfile?: boolean;
+    /** The capabilities its entitlements asked for, and what came of them. */
+    capabilities?: CapabilityResult[];
     expires: string | null;
     certSerial: string;
     icon: string | null;
@@ -453,7 +491,10 @@ export interface EngineResults {
   appleCertificates: { state: string; certificates: AppleCertificate[] };
   appleRevokeCertificate: string;
   answerPrompt: null;
+  rtcPort: null;
+  relayCaps: { sockets: boolean };
   inspectIpa: IpaInfo;
+  entitlementOutlook: EntitlementWish[];
   fetchBytes: Uint8Array;
   fetchText: string;
   installApp: InstallResult;

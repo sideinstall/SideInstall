@@ -118,7 +118,38 @@
   const relayPortOk = $derived(/^\d{1,5}$/.test(relayPort.trim()) && Number(relayPort) >= 1 && Number(relayPort) <= 65535);
   /** Where the iPhone connects in Manual Relay: the relay's LAN address. */
   const announceAddress = $derived(parseHostPort(announceHost.trim() || relayHost, RELAY_DEVICE_PORT)?.host ?? null);
-  const directReady = $derived(app.state?.connection.mode === "tailscale" && connectionReady());
+  /** The Wisp relay can listen and send UDP (WISPProxy's socket extension): Direct goes through it. */
+  let relaySockets = $state(false);
+  $effect(() => {
+    const mode = app.state?.connection.mode;
+    if (method !== "direct" || (mode !== "wisp" && mode !== "dev") || !connectionReady()) {
+      relaySockets = false;
+      return;
+    }
+    // Asked again every few seconds until it can: the Worker may not have
+    // the connection settings yet, or the relay may start later.
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () =>
+      void engine
+        .call("relayCaps", {})
+        .catch(() => ({ sockets: false }))
+        .then((c) => {
+          if (!live) return;
+          relaySockets = c.sockets;
+          if (!c.sockets) timer = setTimeout(ask, 3000);
+        });
+    ask();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  });
+  /** The helpers (and a relay that pairs) say which IP the iPhone connected from. */
+  const seesDeviceIp = $derived(method === "helper" || (method === "direct" && relaySockets));
+  const directReady = $derived(
+    connectionReady() && (app.state?.connection.mode === "tailscale" || relaySockets),
+  );
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
   const canStart = $derived.by(() => {
     if (running) return false;
@@ -224,7 +255,7 @@
   /** What the page connects to, for the status line and the PiP window. */
   function targetLabel(): string {
     if (method === "manual") return relay ? formatHostPort(relay, -1) : relayHost.trim();
-    if (method === "direct") return t("pair.direct.label");
+    if (method === "direct") return relaySockets ? t("pair.direct.relayLabel") : t("pair.direct.label");
     if (target?.kind === "link" && target.offer) return formatHostPort(target.candidates[0], HELPER_PORT);
     const h = routedHelper ?? tcpHelper;
     return h ? formatHostPort(h, HELPER_PORT) : linkText.trim();
@@ -232,7 +263,7 @@
 
   async function describeRoute(): Promise<string> {
     if (method === "helper" && target?.kind === "link" && target.offer) return t("pair.route.webrtc");
-    if (method === "direct") return t("pair.route.direct");
+    if (method === "direct") return relaySockets ? t("pair.route.relayLan") : t("pair.route.direct");
     const host = method === "manual" ? relay?.host : (routedHelper ?? tcpHelper)?.host;
     const mode = app.state?.connection.mode;
     if (mode === "tailscale") {
@@ -558,12 +589,16 @@
       <p class="muted small">{t("pair.manual.yourJob")}</p>
       {#if !connectionReady()}<p class="warn">{t("pair.needConnection")}</p>{/if}
     {:else}
-      <p class="muted">{t("pair.direct.intro")}</p>
-      <ul class="muted small options">
-        <li>{t("pair.direct.tailscale")}</li>
-        <li>{t("pair.direct.wisp")}</li>
-        <li>{t("pair.direct.vpn")}</li>
-      </ul>
+      {#if relaySockets}
+        <p class="muted">{t("pair.direct.relayReady")}</p>
+      {:else}
+        <p class="muted">{t("pair.direct.intro")}</p>
+        <ul class="muted small options">
+          <li>{t("pair.direct.wisp")}</li>
+          <li>{t("pair.direct.tailscale")}</li>
+          <li>{t("pair.direct.vpn")}</li>
+        </ul>
+      {/if}
       {#if !directReady}<p class="warn">{t("pair.direct.notReady")}</p>{/if}
     {/if}
   </section>
@@ -574,8 +609,8 @@
       value={deviceHost}
       device={{ name: "", model: "" }}
       label={t("pair.deviceHost")}
-      hint={method === "helper" ? t("pair.deviceHostHint") : t("pair.deviceHostHintNoIp")}
-      placeholder={method === "helper" ? t("pair.deviceHostPlaceholder") : t("pair.deviceHostPlaceholderNoIp")}
+      hint={seesDeviceIp ? t("pair.deviceHostHint") : t("pair.deviceHostHintNoIp")}
+      placeholder={seesDeviceIp ? t("pair.deviceHostPlaceholder") : t("pair.deviceHostPlaceholderNoIp")}
       disabled={running}
       onchange={(h) => (deviceHost = h)}
     />

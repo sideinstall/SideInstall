@@ -1,13 +1,21 @@
 <script lang="ts">
   // Install an IPA from a file, a URL, or a source (#/install?url=…&source=…&bundle=…).
   import { EngineCallError, errorText } from "../engine-client";
-  import type { AppleCertificate, IpaInfo, ProgressEvent } from "../engine-client/protocol";
+  import type { AppleCertificate, EntitlementWish, IpaInfo, ProgressEvent } from "../engine-client/protocol";
   import ProgressView from "../lib/ProgressView.svelte";
-  import { t } from "../lib/i18n";
+  import { t, type I18nKey } from "../lib/i18n";
   import { href } from "../lib/routes";
   import { app } from "../state/app-state.svelte";
   import type { AppRecord, IpaOrigin } from "../state/types";
-  import { appleForDevice, connectionReady, currentDevice, downloadIpa, inspectIpa, installIpa } from "./actions";
+  import {
+    appleForDevice,
+    connectionReady,
+    currentDevice,
+    downloadIpa,
+    entitlementOutlook,
+    inspectIpa,
+    installIpa,
+  } from "./actions";
 
   /** Above this, warn: Safari on iPhone may run out of memory signing it in one piece. */
   const LARGE = 300 * 1024 * 1024;
@@ -20,8 +28,11 @@
   let bytes: Uint8Array | null = null;
   let origin = $state<IpaOrigin | null>(null);
   let info = $state<IpaInfo | null>(null);
+  /** The capabilities it asks for that a profile doesn't always have. */
+  let wishes = $state<EntitlementWish[]>([]);
   let size = $state(0);
-  let removeExtensions = $state(false);
+  /** Extensions: an App ID each, the main app's profile, or left out. */
+  let extensionMode = $state<"own" | "share" | "remove">("own");
   let displayName = $state("");
   let increasedMemory = $state(false);
   let busy = $state(false);
@@ -45,6 +56,7 @@
     origin = o;
     try {
       info = await inspectIpa(b);
+      wishes = await entitlementOutlook(info, apple?.freeAccount ?? true).catch(() => []);
       displayName = "";
     } catch (e) {
       failure = errorText(e);
@@ -95,7 +107,13 @@
       done = await installIpa(
         copy,
         origin,
-        { removeExtensions, displayName: displayName.trim() || null, increasedMemory, revokeSerial },
+        {
+          removeExtensions: extensionMode === "remove",
+          shareMainProfile: extensionMode === "share",
+          displayName: displayName.trim() || null,
+          increasedMemory,
+          revokeSerial,
+        },
         (e) => (progress = e),
       );
       bytes = null;
@@ -151,10 +169,33 @@
         <p class="warn">{t("install.large")}</p>
       {/if}
       {#if extensions.length}
-        <label class="check">
-          <input type="checkbox" bind:checked={removeExtensions} disabled={busy} />
-          <span>{t("install.removeExtensions", { n: extensions.length })}</span>
-        </label>
+        <fieldset class="choices">
+          <legend>{t("install.extensions", { n: extensions.length })}</legend>
+          <label class="check">
+            <input type="radio" name="extensions" value="own" bind:group={extensionMode} disabled={busy} />
+            <span>{t("install.extOwn", { n: extensions.length + 1 })}</span>
+          </label>
+          <label class="check">
+            <input type="radio" name="extensions" value="share" bind:group={extensionMode} disabled={busy} />
+            <span>{t("install.extShare")}</span>
+          </label>
+          <label class="check">
+            <input type="radio" name="extensions" value="remove" bind:group={extensionMode} disabled={busy} />
+            <span>{t("install.extRemove")}</span>
+          </label>
+        </fieldset>
+      {/if}
+      {#if wishes.length}
+        <div class="caps">
+          <span class="caps-title">{t("install.caps")}</span>
+          <ul>
+            {#each wishes as w (w.name)}
+              <li class:warn={w.outlook !== "enable"}>
+                <strong>{w.name}</strong>: {t(`install.cap.${w.outlook}` as I18nKey)}
+              </li>
+            {/each}
+          </ul>
+        </div>
       {/if}
       <label class="check">
         <input type="checkbox" bind:checked={increasedMemory} disabled={busy} />
@@ -201,6 +242,20 @@
   {#if done}
     <section class="card step" aria-live="polite">
       <h2 class="ok">{t("install.done", { name: done.name })}</h2>
+      {#if done.capabilities?.length}
+        <ul class="caps-done">
+          {#each done.capabilities as c (c.name)}
+            <li class:warn={c.outcome !== "enabled"}>
+              <strong>{c.name}</strong>:
+              {c.outcome === "refused"
+                ? t("install.got.refused", { detail: c.detail ?? "" })
+                : c.outcome === "enabled" || c.outcome === "missing"
+                  ? t(`install.got.${c.outcome}` as I18nKey)
+                  : t(`install.cap.${c.outcome}` as I18nKey)}
+            </li>
+          {/each}
+        </ul>
+      {/if}
       <a class="button" href={href("apps")}>{t("install.toApps")}</a>
     </section>
   {/if}
@@ -262,6 +317,37 @@
 
   .check span {
     font-weight: 400;
+  }
+
+  .caps-title {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  .caps ul,
+  .caps-done {
+    margin: 6px 0 0;
+    padding-left: 1.2em;
+    display: grid;
+    gap: 4px;
+  }
+
+  .caps li.warn,
+  .caps-done li.warn {
+    color: var(--warning);
+  }
+
+  .choices {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .choices legend {
+    padding: 0;
+    font-weight: 600;
+    font-size: 0.9rem;
   }
 
   .app-head {

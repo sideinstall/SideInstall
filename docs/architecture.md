@@ -185,11 +185,22 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 - **小幫手那台要同時滿足兩個條件**：① 網頁連得到它（L3 就夠：Tailscale 的 subnet router 涵蓋它的 IP，或 Wisp relay 連得到）；② 跟 iPhone 在同一個 L2 網路（mDNS 才到得了 iPhone）。
   - 模式 A 要靠 subnet router：出口節點不會轉送到自己那一側的區網，所以 iPhone 自己當出口節點也到不了小幫手。2026-12-01 在 tailscale.com 的原始碼確認：節點廣告 `0.0.0.0/0`／`::/0` 時（`ipn/ipnlocal/local.go` 的 `updateFilterLocked`、`shrinkDefaultRoute`），它接收的目的地是整個網路扣掉自己網卡上的所有網段（IPv6 的 /64 也算，只留自己的位址），再扣掉 `removeFromDefaultRoute`（RFC 1918、169.254/16、多播、100.64/10、fe80::/10、ff00::/8、Tailscale 的 ULA）；`wgengine/filter` 在交給 netstack 之前就把其他的丟掉（"destination not allowed"），ACL 開成全部允許也沒用，只有另外廣告成 subnet route 才會放行，而 iOS 的 App 不能廣告 subnet route。iOS 出口節點也沒有 NAT66：TCP／UDP 由 netstack 收下再用 iPhone 自己的 socket 連出去，ICMP echo 是 iPhone 自己 ping 目標、成功後代為回覆。最簡單的是小幫手那台 Linux 也裝 Tailscale，`tailscale set --advertise-routes=<它的網段>`，再到 admin console 核准這個 route；預設的 policy（全部允許）不用另外加規則。網頁的 tailscale-web 已經開著 accept-routes。
   - 「無線配對」會從 tailscale-web 的路由表判斷小幫手的 IP 由哪個 subnet router 涵蓋，沒有的話直接說出來。
-  - 備案（如果 Tailscale 怎樣都到不了區網）：把小幫手的功能做進 WISPProxy，網頁經 wss 叫它送 mDNS、並由它 listen 接 iPhone 的連線再反向轉給網頁。目前不做。
+  - Wisp relay 不內建配對小幫手（2026-12-02 決定）：relay 保持通用，提供 Wisp v2 的 socket 擴充（`0xF0`，規格在 WISPProxy 的 `docs/sockets.md`）：在主機上 listen TCP（可以收很多條連入連線）、不綁定對象的 UDP socket（每個封包帶位址，可以設定多播網卡、TTL、加入群組）、列出主機的網卡。能做什麼由 relay 設定檔的 `allow.listen`、`allow.udp` 規則決定，等於 relay 的防火牆。配對只是網頁用這些通用操作做出來的（見下面「直接」）。
+  - 評估過的其他協定：SOCKS5 的 BIND 一次只收一條連線、埠由伺服器挑，UDP ASSOCIATE 要瀏覽器送不了的 UDP，也不能設定多播；SSH 的 remote forward 沒有 UDP；MASQUE 要 HTTP/3（瀏覽器只能經 WebTransport）。所以沿用已經有客戶端和伺服器的 Wisp，加自己的擴充。
+  - relay 也可以經 WebRTC 連（`--rtc`）：relay 是 ICE-lite，印出 `…#/settings?relay=<ip:埠>,…&rtc=<ufrag>.<密碼>.<憑證指紋>` 的連結和 QR code，網頁照小幫手的做法連上，在 data channel 上跑 Wisp（一則訊息一個封包）。憑證指紋在連結裡，所以只在區網用的 relay 不用自己準備 Safari 信任的憑證；連結裡的密碼就是通行證。網頁（`lib/relay-rtc.ts`）在主執行緒開 `RTCPeerConnection`，把 channel 當 MessagePort 交給 Worker；Worker 要連線時送 `rtcOpen` 事件，主執行緒回 `rtcPort`。主執行緒負責 data channel 的流量控制。打開 relay 的 QR code 會直接把連結存成 Wisp relay。經 WebRTC 時拿不到 `/api/peers`。
+  - WISPProxy 的 tailnet、區網和出口是三個獨立的設定（2026-12-02）：
+    - 屬於 tailnet 的目的地（100.64.0.0/10、fd7a:115c:a1e0::/48，和其他節點廣告的 subnet route）在 `--tailnet` 時一律走它自己的 tsnet 節點。
+    - 其他目的地（區網的 iPhone、Apple 等網際網路主機）走「出口」：預設是主機自己的網路（local），`--exit-node <節點>` 改走 tailnet 的出口節點（要 `--tailnet`）。
+    - `--lan` 不影響撥號，只管區網的 mDNS 列表和配對。
+    - 只開 `--tailnet`：iPhone 開 Tailscale App，Safari 經它連 `wss://<名字>.<tailnet>.ts.net/wisp/`（Tailscale 的憑證）；relay 經 tailnet 到 iPhone。能安裝，不能配對。
+    - 只開 `--lan`：Safari 直接連 relay 自己的 listener，憑證要自己準備（`--tls-cert`、`--acme` 或前面的反向代理）。relay 跟 iPhone 之間沒有 NAT 就能安裝；在同一個 Wi-Fi 也能配對。
+    - 兩個都開：iPhone 開 Tailscale，Safari 經它連 ts.net 的 listener；relay 經 tailnet 到 iPhone 安裝，在 iPhone 的 Wi-Fi 上就經區網配對。
 - **網頁的配對頁**（2026-12-01 改版）：「裝置 › 加入 iPhone」分成「無線配對」和「匯入配對」兩個分頁。無線配對裡有三種方式：
   - **配對小幫手**：上面的 PairingHelper。依系統分 Windows（下載 exe）、Linux／macOS（一行指令）、Swift（整份程式碼放在文字框裡，複製貼進 iPad 的 Swift Playgrounds；Mac 也可以跑指令）。下面是「連線網址」欄和相機按鈕：掃小幫手的 QR code，或貼上它印的網址，就經 WebRTC 連；只填 IP（或 `IP:埠`）就經網頁的連線方式（Tailscale 的 subnet router、Wisp）連。網址只看 `?` 後面的 `helper=`、`rtc=`，哪個網域的都行。
   - **手動轉送**（以前叫極簡模式）：小幫手的兩件事使用者自己湊，例如在另一支 iPhone 上用能背景執行、有多播權限的發包 App 一直送 mDNS 封包，再用 socat 把兩條 TCP 接起來。網頁要使用者填轉送那台的 IP 和 socat 給網頁連的埠（預設 50891），然後顯示 mDNS 封包（hex 或 base64，送到 224.0.0.251:5353，也附上 goodbye）和 socat 指令（`socat TCP4-LISTEN:50891,reuseaddr TCP4-LISTEN:50890,reuseaddr`：先等網頁、再等 iPhone，配對一次就結束）。網頁經自己的連線方式連到 socat。因為封包裡有這次配對的 identifier，engine 先用 `pairPrepare` 產生身分和封包（身分含私鑰，只留在網頁的記憶體裡），按開始時再用同一個身分跑 `pairRaw`：連線上不跑小幫手的 SIWH 協定，iPhone 一送來資料就當成它連上了。socat 不會說 iPhone 的 IP，所以配對後用哪個位址連要自己填。iPhone 連的位址跟網頁連的不同時（網頁經 Tailscale 連轉送那台的 100.x），可以另外填封包裡的位址。
-  - **直接**：不用另外的機器，網頁自己的連線聽 iPhone 的連線、並把 mDNS 封包送進 iPhone 的 Wi-Fi（worker 的 `pairDirect`：在連線上 listen，每 2 秒把封包送到 224.0.0.251:5353，收到的連線交給 `pairRaw`）。不用輸入任何東西，但要連線方式做得到：改過、會把多播送到所在區網的 Tailscale 客戶端，同一個 Wi-Fi 上能 listen 的 Wisp proxy，或之後自己寫的 localdevvpn-wss。目前只有 Tailscale 能 listen，一般的客戶端也不會把多播送進區網，所以這條還用不了。
+  - **直接**：不用另外的機器。
+    - 連線方式是 Wisp relay，而它有 socket 擴充（worker 的 `pairDirectWisp`）：問 relay 主機的網卡（INTERFACES），在 50890 listen（被拒或被占用就讓系統挑埠），每張 `lan` 網卡開一個 UDP socket、多播網卡設成它、TTL 255，送那張網卡自己的 IPv4 的公告（同一個身分，engine 的 `pairPackets` 依位址產生封包），每 2 秒一次；收到的第一條連線交給 `pairRaw`，並帶上 iPhone 的 IP。結束時每張網卡送 goodbye。relay 要跟 iPhone 在同一個 Wi-Fi，規則要允許（`sideinstall` 範本已經有：TCP listen 埠 0 和 50890、只收區網來的連線；UDP 送到 224.0.0.251:5353 和 ff02::fb）。
+    - 連線方式是 Tailscale：網頁自己的連線聽 iPhone 的連線、並把 mDNS 封包送進 iPhone 的 Wi-Fi（worker 的 `pairDirect`：在連線上 listen，每 2 秒把封包送到 224.0.0.251:5353，收到的連線交給 `pairRaw`）。要改過、會把多播送到所在區網的 Tailscale 客戶端，或之後自己寫的 localdevvpn-wss；一般的客戶端不會把多播送進區網，所以這條還用不了。
   - **在網頁裡掃 QR code**：用 iPhone 的「相機」App 掃，連結一定在 Safari 打開；加到主畫面的網頁 App 跟 Safari 的儲存空間是分開的，配對結果會存進 Safari 那邊。所以「連線網址」旁邊有相機按鈕，在網頁裡掃（`app/QrScanner.svelte`）：`getUserMedia` 開後鏡頭，瀏覽器有讀得了 QR code 的 `BarcodeDetector` 就用它，沒有就把畫面轉成灰階交給 engine 的 `decodeQr`（rqrr，quirc 的 Rust 版），正反色都試（深色背景的終端機印的是反色）。沒有相機或不給權限時，可以選一張照片或截圖。
   - **iOS 版本**：只有 iOS 27 起的「開發者模式」有「與…配對」。網頁從 Safari 的 `Version/NN` 判斷（Safari 的主版本跟 iOS 一樣；iOS 26 起 UA 裡的 `iPhone OS 18_6` 是凍結的，不能用）。iOS 26 以前預設打開「匯入配對」，建議用電腦和 USB 線以 iLoader、idevice_pair 產生 pairing file；看不出版本（Chrome、Firefox 這些 iOS 瀏覽器沒有 `Version/`）時只提醒一句。
 - **配對後用哪個位址連 iPhone**：小幫手看到的是 iPhone 的 Wi-Fi IP，但模式 A 之後通常走 iPhone 在 tailnet 上的 100.x。「無線配對」可以先選好（預設是出口節點，如果它是 iOS 節點），沒選就存 Wi-Fi IP。
@@ -212,7 +223,16 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
   - 同一組 anisette 身分要一直沿用：存在 vault，跟著匯出。換了身分，Apple 會當成新裝置，又要雙重認證。
   - 細節見 [code-architecture.md](code-architecture.md) 第 8 節。
 - **憑證**：一直沿用同一張開發憑證，私鑰放在 vault。偵測到憑證被撤銷時，要提醒「所有 App 都要重簽重傳」，並列出總大小。
-- **App ID**：免費帳號每 7 天最多 10 個。extension 也會吃額度，所以提供「移除 extension 或 Watch App」的選項。
+- **App ID**：免費帳號每 7 天最多 10 個。extension 也會吃額度，所以安裝時可以選擴充功能怎麼處理（2026-12-02）：
+  - 保留，各用一個 App ID（原本的做法）。
+  - 保留，共用主程式的描述檔：跟 SideStore 0.6.2 的「Use Main Profile」一樣（SideStore #1012、#1013，AltSign 改成接受 bundle id 不符的描述檔）。只註冊主程式的 App ID；擴充功能的 bundle id 照樣改成「主程式新 ID.後綴」，但嵌入主程式的描述檔、用它的 entitlement 原樣簽（`application-identifier` 是主程式的），所以在 iOS 看來是主程式的身分。紀錄存 `sharesMainProfile`；只換描述檔的續簽本來就只要主程式的 App ID。
+  - 移除。
+- **權限（entitlement）**（2026-12-02）：簽章裡的 entitlement 一律來自描述檔，IPA 自己宣告的只拿來對照。
+  - 安裝前，engine 的 `entitlementOutlook` 列出 IPA 要的 capability 和這個團隊拿不拿得到（`siw-apple` 的 `capabilities.rs`），安裝頁先顯示。
+  - 安裝時自動在 App ID 上打開：免費帳號開得了的（Apple「Supported capabilities (iOS)」表的免費欄：HealthKit、HomeKit、Inter-App Audio、Wireless Accessory Configuration、Data Protection，加上 Increased Memory Limit），付費帳號再加 Network Extensions、Personal VPN、推播、Associated Domains、Siri 等。順序是 Increased Memory Limit（v1 API）、`updateAppId` 的 feature、App Groups。Apple 拒絕的只記下來，照樣安裝。
+  - 要另外設定的（iCloud、Sign in with Apple、Apple Pay、Wallet）、要 Apple 核准的（multicast、Family Controls）、私有 entitlement 都不做。
+  - 安裝後拿新描述檔的 entitlement 跟 IPA 要的比，結果（開了、Apple 拒絕、要付費帳號……）放在安裝結果和 App 紀錄的 `capabilities`。
+  - feature key 是 `updateAppId` 用的：App Groups、Inter-App Audio 照 AltSign，其他照 fastlane spaceship；除了 App Groups、Inter-App Audio、Increased Memory Limit，都還沒對 Apple 實測過。
 - **描述檔**：`downloadTeamProvisioningProfile`。
 - **簽署器**（大檔案的處理見第 8 節）：
   - 用 `File.slice` 讀檔，不要整包讀進記憶體。

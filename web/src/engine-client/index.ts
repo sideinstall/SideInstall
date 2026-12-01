@@ -14,6 +14,7 @@ import type {
   SecondFactorPrompt,
   TailscaleEvent,
 } from "./protocol";
+import { openRelayChannel } from "../lib/relay-rtc";
 
 export class EngineCallError extends Error {
   code?: string;
@@ -123,6 +124,14 @@ class Engine {
           return;
         case "net":
           for (const fn of this.netListeners) fn(msg.event);
+          return;
+        case "rtcOpen":
+          // Only this thread has RTCPeerConnection: open the relay's data
+          // channel here and hand the Worker its port.
+          void openRelayChannel(msg.link).then(
+            (port) => this.call("rtcPort", { requestId: msg.requestId, port }, [port]),
+            (e) => this.call("rtcPort", { requestId: msg.requestId, error: e instanceof Error ? e.message : String(e) }),
+          );
           return;
         case "prompt": {
           const handler = this.promptHandler;

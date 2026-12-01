@@ -248,6 +248,13 @@ export function sanitizeApp(x: unknown, w: Warnings): AppRecord | null {
     deviceId: str(x.deviceId),
     appIds,
     removedExtensions: strArray(x.removedExtensions),
+    sharesMainProfile: x.sharesMainProfile === true ? true : undefined,
+    capabilities: Array.isArray(x.capabilities)
+      ? x.capabilities
+          .filter(isObj)
+          .filter((c) => typeof c.name === "string" && typeof c.outcome === "string")
+          .map((c) => ({ name: str(c.name), outcome: str(c.outcome), detail: optStr(c.detail) }))
+      : undefined,
     expires: str(x.expires),
     certSerial: str(x.certSerial),
     certSerials: Array.isArray(x.certSerials) ? strArray(x.certSerials) : undefined,

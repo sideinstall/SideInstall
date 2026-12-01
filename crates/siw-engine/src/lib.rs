@@ -6,6 +6,7 @@
 //! file is its own flow, in `pair_host` (the iPhone dials us).
 
 mod device;
+mod entitlements;
 #[cfg(feature = "flows")]
 mod flows;
 mod logging;

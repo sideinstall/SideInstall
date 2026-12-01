@@ -99,6 +99,13 @@ export interface AppRecord {
   /** Main app first, then the extensions kept. */
   appIds: AppIdRecord[];
   removedExtensions: string[];
+  /** Its extensions have no App IDs of their own: they use the main app's profile. */
+  sharesMainProfile?: boolean;
+  /**
+   * The capabilities its entitlements asked for at the last install, and
+   * what came of them ("enabled", or why it goes without).
+   */
+  capabilities?: { name: string; outcome: string; detail?: string }[];
   /** RFC 3339: the earliest profile expiry. */
   expires: string;
   /** Serial of the certificate it was signed with (profile-only refresh needs it). */

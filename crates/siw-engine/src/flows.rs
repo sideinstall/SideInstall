@@ -25,12 +25,15 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
 use crate::device::{self, DeviceSession, emit};
+use crate::entitlements;
+use siw_apple::capabilities::Outlook;
 use crate::step_error;
 
 /// The machine name Apple shows next to our certificate.
 const MACHINE_NAME: &str = "Sideinstall Web";
 /// Feature key that turns on App Groups for an App ID.
 const APP_GROUPS_FEATURE: &str = "APG3427HIY";
+const INCREASED_MEMORY: &str = "com.apple.developer.kernel.increased-memory-limit";
 
 // ---------------------------------------------------------------- transport
 
@@ -329,10 +332,19 @@ pub struct InstallRequest {
     pub previous: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub remove_extensions: bool,
+    /// Extensions get no App ID of their own: they are signed with the main
+    /// app's profile (SideStore's "Use Main Profile"), which saves free
+    /// accounts' App IDs (10 a week).
+    #[serde(default)]
+    pub share_main_profile: bool,
     #[serde(default)]
     pub display_name: Option<String>,
     #[serde(default)]
     pub increased_memory: bool,
+    /// The team is a free one: capabilities only paid teams get aren't
+    /// asked for (they are reported as needing a paid account).
+    #[serde(default)]
+    pub free_account: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -513,7 +525,7 @@ impl DeviceSession {
                 device::device_bundle_ids(&mut s).await?
             };
 
-            let (identity, cert_record, app_ids, profiles, ids, group) = {
+            let (identity, cert_record, app_ids, profiles, ids, group, refused) = {
                 let mut dev = Developer::new(&http, &mut state, &team);
 
                 emit(&on_event, json!({ "stage": "device" }));
@@ -538,9 +550,15 @@ impl DeviceSession {
                     main_new = fresh_identifier(&main.bundle_id, &team, &on_device);
                 }
                 let ids = identifiers(&apps, &main, &main_new, req.previous.as_ref());
+                // The bundles that get an App ID and a profile of their own.
+                let own: Vec<&siw_sign::BundleInfo> = if req.share_main_profile {
+                    vec![&main]
+                } else {
+                    apps.clone()
+                };
 
                 let mut app_ids: HashMap<String, AppId> = HashMap::new();
-                for b in &apps {
+                for b in &own {
                     let new_id = &ids[&b.path];
                     let app_id = match existing.iter().find(|a| &a.identifier == new_id) {
                         Some(a) => a.clone(),
@@ -550,7 +568,8 @@ impl DeviceSession {
                                 let text = e.to_string();
                                 if text.contains("maximum") || text.contains("9401") {
                                     step_error("app_ids", "app_id_limit", format!(
-                                        "Apple has no App ID left this week for {name}. Removing extensions needs fewer. ({text})"
+                                        "Apple has no App ID left this week for {name}. Sharing the main app's profile \
+                                         with the extensions, or removing them, needs fewer. ({text})"
                                     ))
                                 } else {
                                     apple_error("app_ids", e)
@@ -559,6 +578,65 @@ impl DeviceSession {
                         }
                     };
                     app_ids.insert(b.path.clone(), app_id);
+                }
+
+                // What each App ID's bundles ask for (extensions that share the
+                // main profile: on the main App ID), and the option.
+                let mut wanted: BTreeMap<String, plist::Dictionary> = BTreeMap::new();
+                for b in &apps {
+                    let on = if app_ids.contains_key(&b.path) { &b.path } else { &main.path };
+                    let target = wanted.entry(on.clone()).or_default();
+                    for (k, v) in entitlements::parse(b.entitlements.as_deref()) {
+                        if !target.contains_key(&k) {
+                            target.insert(k, v);
+                        }
+                    }
+                }
+                if req.increased_memory {
+                    wanted.entry(main.path.clone()).or_default().insert(INCREASED_MEMORY.into(), plist::Value::Boolean(true));
+                }
+
+                // Capabilities the entitlements ask for: Increased Memory Limit
+                // (another API) first, then updateAppId features, then App
+                // Groups. A refusal only leaves that capability out.
+                emit(&on_event, json!({ "stage": "capabilities" }));
+                let mut refused: BTreeMap<String, String> = BTreeMap::new();
+                for (path, ents) in &wanted {
+                    if ents.contains_key(INCREASED_MEMORY)
+                        && let Err(e) = dev.enable_increased_memory(&app_ids[path]).await
+                    {
+                        tracing::warn!("Increased Memory Limit refused: {e}");
+                        refused.insert("Increased Memory Limit".into(), e.to_string());
+                    }
+                }
+                for (path, ents) in &wanted {
+                    let mut done: Vec<&str> = vec![];
+                    for (key, value) in ents {
+                        let (cap, o) = siw_apple::capabilities::outlook(key, req.free_account);
+                        let Some((feature, v)) = entitlements::feature_for(key, value).filter(|_| o == Outlook::Enable)
+                        else {
+                            continue;
+                        };
+                        if done.contains(&feature) {
+                            continue;
+                        }
+                        done.push(feature);
+                        let app_id = app_ids[path].clone();
+                        if app_id.features.get(feature) == Some(&v) {
+                            continue;
+                        }
+                        let name = cap.map_or(key.as_str(), |c| c.name);
+                        match dev.update_app_id(&app_id, json!({ feature: v })).await {
+                            Ok(updated) => {
+                                tracing::info!("turned on {name} for {}", app_id.identifier);
+                                app_ids.insert(path.clone(), updated);
+                            }
+                            Err(e) => {
+                                tracing::warn!("{name} refused for {}: {e}", app_id.identifier);
+                                refused.insert(name.to_string(), e.to_string());
+                            }
+                        }
+                    }
                 }
 
                 let group = group_for(&main.bundle_id, &team, &info);
@@ -571,7 +649,7 @@ impl DeviceSession {
                             .await
                             .map_err(|e| apple_error("app_groups", e))?,
                     };
-                    for b in &apps {
+                    for b in &own {
                         let app_id = app_ids[&b.path].clone();
                         let updated = dev
                             .update_app_id(&app_id, json!({ APP_GROUPS_FEATURE: true }))
@@ -582,19 +660,14 @@ impl DeviceSession {
                             .map_err(|e| apple_error("app_groups", e))?;
                     }
                 }
-                if req.increased_memory {
-                    if let Err(e) = dev.enable_increased_memory(&app_ids[&main.path]).await {
-                        tracing::warn!("increased memory limit refused: {e}");
-                    }
-                }
 
                 emit(&on_event, json!({ "stage": "profiles" }));
                 let mut profiles: HashMap<String, Vec<u8>> = HashMap::new();
-                for b in &apps {
+                for b in &own {
                     let profile = dev.profile(&app_ids[&b.path]).await.map_err(|e| apple_error("profiles", e))?;
                     profiles.insert(b.path.clone(), profile.data);
                 }
-                (identity, cert_record, app_ids, profiles, ids, group)
+                (identity, cert_record, app_ids, profiles, ids, group, refused)
             };
 
             emit(&on_event, json!({ "stage": "signing" }));
@@ -605,7 +678,9 @@ impl DeviceSession {
                     .map(|b| BundleSign {
                         path: b.path.clone(),
                         new_bundle_id: ids[&b.path].clone(),
-                        profile: profiles[&b.path].clone(),
+                        // Without a profile of its own: the main app's.
+                        main_profile: !profiles.contains_key(&b.path),
+                        profile: profiles.get(&b.path).unwrap_or(&profiles[&main.path]).clone(),
                         info_additions: group.as_ref().map(|g| {
                             format!(
                                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
@@ -630,10 +705,26 @@ impl DeviceSession {
             }
 
             let expires = profiles.values().filter_map(|p| profile_expiry(p)).min();
-            let app_ids_out: Vec<AppIdOut> = apps
+            // What the IPA asked for against what the profiles hold.
+            let asked: Vec<(plist::Dictionary, plist::Dictionary)> = apps
                 .iter()
                 .map(|b| {
-                    let a = &app_ids[&b.path];
+                    let mut wanted = entitlements::parse(b.entitlements.as_deref());
+                    if req.increased_memory && b.path == main.path {
+                        wanted.insert(INCREASED_MEMORY.into(), plist::Value::Boolean(true));
+                    }
+                    let profile = profiles.get(&b.path).unwrap_or(&profiles[&main.path]);
+                    (wanted, siw_sign::profile_entitlements(profile).unwrap_or_default())
+                })
+                .collect();
+            let capabilities = entitlements::report(&asked, req.free_account, &refused, group.is_some());
+            for c in capabilities.iter().filter(|c| c.outcome != "enabled") {
+                tracing::info!("without {} ({}): {}", c.name, c.entitlement, c.outcome);
+            }
+            let app_ids_out: Vec<AppIdOut> = apps
+                .iter()
+                .filter_map(|b| app_ids.get(&b.path))
+                .map(|a| {
                     AppIdOut { identifier: a.identifier.clone(), app_id_id: a.id.clone(), expires: a.expires.clone() }
                 })
                 .collect();
@@ -650,6 +741,8 @@ impl DeviceSession {
                         "appIds": app_ids_out,
                         "bundleIds": ids,
                         "removedExtensions": removed,
+                        "sharesMainProfile": req.share_main_profile && apps.len() > 1,
+                        "capabilities": capabilities,
                         "expires": expires,
                         "certSerial": cert_record["serial"],
                         "icon": icon,

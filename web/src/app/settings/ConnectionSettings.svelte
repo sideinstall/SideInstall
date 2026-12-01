@@ -7,6 +7,7 @@
   import { app, saveState } from "../../state/app-state.svelte";
   import type { ConnectionMode } from "../../state/types";
   import { applyConnection, connectTailscale, disconnectTailscale, nodeLabel } from "../actions";
+  import { parseRelayLink } from "../../lib/relay-rtc";
 
   const modes: ConnectionMode[] = ["tailscale", "wisp", "dev"];
   const c = $derived(app.state?.connection);
@@ -43,6 +44,19 @@
     await saveState();
     await applyConnection();
   }
+
+  // Opened from a relay's QR code (WISPProxy --rtc): its link becomes the
+  // Wisp relay. The link holds the relay's password, so it leaves the
+  // address bar.
+  const openedLink = parseRelayLink(location.hash) ? location.href : null;
+  if (openedLink) history.replaceState(null, "", "#/settings");
+  $effect(() => {
+    const conn = app.state?.connection;
+    if (!openedLink || !conn || conn.wispUrl === openedLink) return;
+    conn.mode = "wisp";
+    conn.wispUrl = openedLink;
+    void changed();
+  });
 
   const active = $derived(
     !!status && (status.phase === "loading" || status.phase === "starting" || status.phase === "needs-login" || status.phase === "running"),
@@ -164,6 +178,7 @@
         <span>{t("conn.wispUrl")}</span>
         <input type="url" bind:value={c.wispUrl} placeholder="wss://relay.example.ts.net/wisp/" onchange={changed} />
         <small class="muted">{t("conn.wispHint")}</small>
+        {#if parseRelayLink(c.wispUrl)}<small class="muted">{t("conn.wispRtc")}</small>{/if}
       </label>
     {:else}
       <label>

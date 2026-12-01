@@ -33,15 +33,40 @@ fn covers(pattern: &str, bundle_id: &str) -> bool {
 /// identifier, team and certificate first: a mismatch would only show on
 /// the device, as "unable to install".
 pub fn entitlements(profile: &Dictionary, team: &str, bundle_id: &str, cert_der: &[u8]) -> Result<Dictionary, String> {
-    let name = profile.get("Name").and_then(Value::as_string).unwrap_or("the profile").to_string();
-    let mut ent = profile.get("Entitlements").and_then(Value::as_dictionary).cloned()
-        .ok_or_else(|| format!("{name} has no entitlements"))?;
+    let (name, mut ent) = checked(profile, team, cert_der)?;
     if let Some(app_id) = ent.get("application-identifier").and_then(Value::as_string) {
         let pattern = app_id.split_once('.').map_or(app_id, |(_, rest)| rest);
         if !covers(pattern, bundle_id) {
             return Err(format!("{name} is for {app_id}, not {bundle_id}"));
         }
     }
+    ent.insert("application-identifier".into(), Value::String(format!("{team}.{bundle_id}")));
+    ent.insert("com.apple.developer.team-identifier".into(), Value::String(team.into()));
+    Ok(ent)
+}
+
+/// The entitlements of an extension signed with the main app's profile
+/// (SideStore's "Use Main Profile", AltSign's signer): the profile's as
+/// they are, so application-identifier stays the main app's, the one the
+/// embedded profile is for. The extension's own bundle identifier is only
+/// in its Info.plist.
+pub fn shared_entitlements(profile: &Dictionary, team: &str, cert_der: &[u8]) -> Result<Dictionary, String> {
+    let (name, mut ent) = checked(profile, team, cert_der)?;
+    match ent.get("application-identifier").and_then(Value::as_string) {
+        Some(app_id) if app_id.starts_with(&format!("{team}.")) && !app_id.ends_with('*') => {}
+        Some(app_id) => return Err(format!("{name} is for {app_id}, not one app of {team}")),
+        None => return Err(format!("{name} has no application-identifier")),
+    }
+    ent.insert("com.apple.developer.team-identifier".into(), Value::String(team.into()));
+    Ok(ent)
+}
+
+/// The profile's name and entitlements, once it is checked to be for this
+/// team and certificate.
+fn checked(profile: &Dictionary, team: &str, cert_der: &[u8]) -> Result<(String, Dictionary), String> {
+    let name = profile.get("Name").and_then(Value::as_string).unwrap_or("the profile").to_string();
+    let ent = profile.get("Entitlements").and_then(Value::as_dictionary).cloned()
+        .ok_or_else(|| format!("{name} has no entitlements"))?;
     if let Some(teams) = profile.get("TeamIdentifier").and_then(Value::as_array)
         && !teams.is_empty() && !teams.iter().any(|t| t.as_string() == Some(team))
     {
@@ -52,9 +77,7 @@ pub fn entitlements(profile: &Dictionary, team: &str, bundle_id: &str, cert_der:
     {
         return Err(format!("{name} does not list the signing certificate"));
     }
-    ent.insert("application-identifier".into(), Value::String(format!("{team}.{bundle_id}")));
-    ent.insert("com.apple.developer.team-identifier".into(), Value::String(team.into()));
-    Ok(ent)
+    Ok((name, ent))
 }
 
 #[cfg(test)]
@@ -82,5 +105,19 @@ mod tests {
                    Some("TEAM.com.a.b.c"));
         assert!(entitlements(&w, "TEAM", "com.b", &cert).is_err());
         assert!(profile_plist(b"no plist").is_err());
+    }
+
+    #[test]
+    fn an_extension_keeps_the_main_profiles_identifier() {
+        let cert = b"cert".to_vec();
+        let p = profile_plist(&crate::testutil::profile("TEAM", "com.a.TEAM", &cert, &[])).unwrap();
+        let ent = shared_entitlements(&p, "TEAM", &cert).unwrap();
+        assert_eq!(ent["application-identifier"].as_string(), Some("TEAM.com.a.TEAM"));
+        assert_eq!(ent["com.apple.developer.team-identifier"].as_string(), Some("TEAM"));
+        assert!(shared_entitlements(&p, "OTHER", &cert).unwrap_err().contains("another team"));
+        assert!(shared_entitlements(&p, "TEAM", b"other").unwrap_err().contains("certificate"));
+        // A wildcard profile is no one app's.
+        let w = profile_plist(&crate::testutil::profile("TEAM", "com.a.*", &cert, &[])).unwrap();
+        assert!(shared_entitlements(&w, "TEAM", &cert).is_err());
     }
 }
