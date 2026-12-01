@@ -18,14 +18,29 @@ export type { ProbeResult };
 })();
 
 let ready: Promise<void> | null = null;
+const exitListeners = new Set<() => void>();
+
+/**
+ * Called when the Go program stops (a panic, or its main returning): from
+ * then on nothing it started answers, so whatever waits on it must fail.
+ * The next init loads it again.
+ */
+export function onExit(fn: () => void): () => void {
+  exitListeners.add(fn);
+  return () => exitListeners.delete(fn);
+}
 
 function ensureWasm(): Promise<void> {
   ready ??= (async () => {
-    const Go = (globalThis as unknown as { Go: new () => { importObject: WebAssembly.Imports; run(i: WebAssembly.Instance): void } }).Go;
+    const Go = (globalThis as unknown as { Go: new () => { importObject: WebAssembly.Imports; run(i: WebAssembly.Instance): Promise<void> } })
+      .Go;
     const go = new Go();
     const url = new URL("../tailscale-pkg/main.wasm", import.meta.url);
     const { instance } = await WebAssembly.instantiateStreaming(fetch(url), go.importObject);
-    go.run(instance);
+    void Promise.resolve(go.run(instance)).finally(() => {
+      ready = null;
+      for (const fn of [...exitListeners]) fn();
+    });
   })();
   return ready;
 }

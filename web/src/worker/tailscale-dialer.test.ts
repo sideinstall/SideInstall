@@ -14,6 +14,8 @@ const fake = vi.hoisted(() => {
     conns: [] as FakeConn[],
     dialBehavior: "ok" as "ok" | "refused" | "hang",
     storageSeen: null as null | { get(k: string): string | null; set(k: string, v: string): void },
+    /** Stops the fake Go program (what tsweb.onExit listeners hear). */
+    exit: null as null | (() => void),
   };
   return state;
 });
@@ -45,7 +47,15 @@ vi.mock("./tsweb", () => {
     if (fake.dialBehavior === "hang") return new Promise(() => {});
     return connection(addr);
   }
+  const exitListeners = new Set<() => void>();
+  fake.exit = () => {
+    for (const fn of [...exitListeners]) fn();
+  };
   return {
+    onExit: (fn: () => void) => {
+      exitListeners.add(fn);
+      return () => exitListeners.delete(fn);
+    },
     network: {
       async init(opts: {
         storage: { get(k: string): string | null; set(k: string, v: string): void };
@@ -172,6 +182,22 @@ describe("tailscale-dialer", () => {
     fake.dialBehavior = "ok";
   });
 
+  it("cancels: open connections and dials in flight fail at once", async () => {
+    fake.dialBehavior = "ok";
+    const sock = await ts.tailscaleDialer().dial("100.64.0.2", 49152);
+    const waiting = sock.read();
+    fake.dialBehavior = "hang";
+    const dialing = ts.tailscaleDialer().dial("100.64.0.2", 49153);
+    ts.cancelAll();
+    await expect(waiting).rejects.toThrow("cancelled");
+    await expect(dialing).rejects.toThrow("cancelled");
+    await expect(sock.write(new Uint8Array([1]))).rejects.toThrow("cancelled");
+    fake.dialBehavior = "ok";
+    // Later dials work as before.
+    const again = await ts.tailscaleDialer().dial("100.64.0.2", 49154);
+    again.close();
+  });
+
   it("opens UDP sockets, lists peers and routes, and probes", async () => {
     const udp = await ts.dialUdp("2001:db8::5", 5353);
     expect(fake.conns.at(-1)!.addr).toBe("[2001:db8::5]:5353");
@@ -180,5 +206,20 @@ describe("tailscale-dialer", () => {
     expect(ts.listSubnetRoutes()).toEqual([{ prefix: "192.168.1.0/24", via: "vm" }]);
     expect(await ts.icmpEcho("2001:db8::5", 0, 1000, 1)).toMatchObject({ kind: "reply", from: "2001:db8::5" });
     expect(await ts.udpProbe("192.0.2.9", 33434, 1, 1000)).toMatchObject({ kind: "time_exceeded", from: "10.0.0.1" });
+  });
+
+  // Last: it stops the node.
+  it("fails everything, and later dials, when tailscale-web stops", async () => {
+    fake.dialBehavior = "ok";
+    const sock = await ts.tailscaleDialer().dial("100.64.0.2", 49152);
+    const waiting = sock.read();
+    fake.dialBehavior = "hang";
+    const dialing = ts.tailscaleDialer().dial("100.64.0.2", 49153);
+    fake.exit!();
+    await expect(waiting).rejects.toThrow(/Tailscale disconnected/);
+    await expect(dialing).rejects.toThrow(/Tailscale disconnected/);
+    await expect(ts.tailscaleDialer().dial("100.64.0.2", 49155)).rejects.toThrow(/not connected/);
+    expect(ts.status()).toMatchObject({ phase: "error" });
+    expect(states.at(-1)).toBe("error");
   });
 });

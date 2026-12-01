@@ -19,6 +19,8 @@ export type EngineRequest = { id: number } & (
   | { method: "configureConnection"; params: { connection: ConnectionSettings } }
   | { method: "tailscaleStart"; params: Record<string, never> }
   | { method: "tailscaleStatus"; params: Record<string, never> }
+  /** Fails every network connection now (the page's Cancel for a stuck operation). */
+  | { method: "cancelNetwork"; params: Record<string, never> }
   | { method: "tailscaleSetExitNode"; params: { id: string } }
   | { method: "tailscalePing"; params: { addr: string } }
   | { method: "tcpPing"; params: { host: string; port: number; timeoutMs: number } }
@@ -398,6 +400,7 @@ export interface EngineResults {
   configureConnection: null;
   tailscaleStart: TailscaleStatus;
   tailscaleStatus: TailscaleStatus;
+  cancelNetwork: null;
   tailscaleSetExitNode: TailscaleStatus;
   tailscalePing: TailscalePingResult;
   /** Time to open (then close) a TCP connection. */

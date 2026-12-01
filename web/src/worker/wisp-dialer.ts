@@ -161,6 +161,12 @@ class WispConnection {
     this.ws.onerror = () => {};
   }
 
+  /** Ends the WebSocket and every stream on it with `err` (the user's Cancel). */
+  abort(err: Error) {
+    this.fail(err);
+    this.ws.close();
+  }
+
   private fail(err: Error) {
     if (this.closed) return;
     this.closed = true;
@@ -399,7 +405,12 @@ class WispSocket implements JsSocket {
  * one WebSocket, opened on the first dial and reopened on the next dial after
  * it drops.
  */
-export function wispDialer(url: string, options: WispDialerOptions = {}): JsDialer {
+export interface WispDialer extends JsDialer {
+  /** Fails every connection now (the next dial opens a new WebSocket). */
+  cancel(): void;
+}
+
+export function wispDialer(url: string, options: WispDialerOptions = {}): WispDialer {
   const settings: Settings = {
     connectGraceMs: options.connectGraceMs ?? 1000,
     connectTimeoutMs: options.connectTimeoutMs ?? 30000,
@@ -424,6 +435,9 @@ export function wispDialer(url: string, options: WispDialerOptions = {}): JsDial
     async dial(host: string, port: number): Promise<JsSocket> {
       const conn = await connection();
       return conn.open(host, port);
+    },
+    cancel() {
+      current?.abort(dialError("transport", "cancelled"));
     },
   };
 }

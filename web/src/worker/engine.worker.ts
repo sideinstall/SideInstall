@@ -26,7 +26,7 @@ import init, {
 } from "../engine-pkg/siw_engine";
 import { bridgeDialer } from "./bridge-dialer";
 import { portDialer } from "./port-dialer";
-import { wispDialer } from "./wisp-dialer";
+import { wispDialer, type WispDialer } from "./wisp-dialer";
 import * as tailscale from "./tailscale-dialer";
 import type {
   DeviceTarget,
@@ -55,14 +55,14 @@ const ready = (async () => {
 // ---------------------------------------------------------------- dialers
 
 let connection: ConnectionSettings | null = null;
-const wispDialers = new Map<string, JsDialer>();
+const wispDialers = new Map<string, WispDialer>();
 let tailscaleStarted = false;
 
 function codeError(code: string, message: string): Error {
   return Object.assign(new Error(message), { code });
 }
 
-function wisp(url: string): JsDialer {
+function wisp(url: string): WispDialer {
   let d = wispDialers.get(url);
   if (!d) {
     d = wispDialer(url);
@@ -289,6 +289,11 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return startTailscale();
     case "tailscaleStatus":
       return tailscaleStatus();
+    case "cancelNetwork":
+      // The page's Cancel: every connection fails now, so whatever waits on one ends.
+      tailscale.cancelAll();
+      for (const d of wispDialers.values()) d.cancel();
+      return null;
     case "tailscaleSetExitNode":
       await tailscale.setExitNode(req.params.id);
       return tailscaleStatus();

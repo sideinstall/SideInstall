@@ -12,6 +12,7 @@
   import Install from "./app/Install.svelte";
   import Lab from "./app/Lab.svelte";
   import SecondFactor from "./app/SecondFactor.svelte";
+  import StallBanner from "./app/StallBanner.svelte";
   import Settings from "./app/Settings.svelte";
   import Sources from "./app/Sources.svelte";
 
@@ -106,6 +107,7 @@
       <h1>{t(current.label)}</h1>
     </header>
     <div class="page">
+      {#if app.state}<StallBanner />{/if}
       {#if app.status === "loading"}
         <p class="muted">{t("app.loading")}</p>
       {:else if app.status === "locked"}

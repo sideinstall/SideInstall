@@ -32,6 +32,32 @@ export class EngineCallError extends Error {
 }
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void };
+
+/**
+ * Calls that should finish without the user: when one goes quiet (no
+ * progress) for long, the page offers to cancel it (app/StallBanner.svelte).
+ * Not the ones that wait on the user (pairing, sign-in, Tailscale login) or
+ * that have their own timeouts.
+ */
+const WATCHED = new Set<string>([
+  "s1Connect",
+  "findPairingPort",
+  "deviceConnect",
+  "deviceListApps",
+  "deviceListProfiles",
+  "deviceRemoveProfile",
+  "appleTeams",
+  "appleCertificates",
+  "appleRevokeCertificate",
+  "appleSignOut",
+  "fetchBytes",
+  "fetchText",
+  "installApp",
+  "refreshApp",
+  "tcpPing",
+  "netConnect",
+  "httpDebug",
+]);
 type PromptHandler = (prompt: SecondFactorPrompt) => Promise<SecondFactorAnswer>;
 
 function startWorker(): Worker {
@@ -43,6 +69,10 @@ class Engine {
   private nextId = 1;
   private nextOp = 1;
   private pending = new Map<number, Pending>();
+  /** Watched calls in flight: method and start time. */
+  private inflight = new Map<number, { method: string; started: number }>();
+  /** Last progress the Worker reported (not its logs: Tailscale logs all the time). */
+  private activityAt = Date.now();
   private logListeners = new Set<(line: string) => void>();
   private pairingListeners = new Set<(event: PairingEvent) => void>();
   private progressListeners = new Map<string, (event: ProgressEvent) => void>();
@@ -66,6 +96,7 @@ class Engine {
       p.reject(new EngineCallError({ code: "restarted", message: "the engine was restarted" }));
     }
     this.pending.clear();
+    this.inflight.clear();
     this.worker = startWorker();
     this.attach();
   }
@@ -73,6 +104,7 @@ class Engine {
   private attach() {
     this.worker.onmessage = (ev: MessageEvent<EngineResponse | EngineEvent>) => {
       const msg = ev.data;
+      if (msg.type === "progress" || msg.type === "pairing" || msg.type === "net") this.activityAt = Date.now();
       switch (msg.type) {
         case "log":
           for (const fn of this.logListeners) fn(msg.line);
@@ -99,6 +131,7 @@ class Engine {
         }
         case "response": {
           const p = this.pending.get(msg.id);
+          this.inflight.delete(msg.id);
           if (!p) return;
           this.pending.delete(msg.id);
           if (msg.ok) p.resolve(msg.result);
@@ -118,10 +151,46 @@ class Engine {
     transfer: Transferable[] = [],
   ): Promise<EngineResults[M]> {
     const id = this.nextId++;
+    if (WATCHED.has(method)) this.inflight.set(id, { method, started: Date.now() });
     return new Promise<EngineResults[M]>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
       this.worker.postMessage({ id, method, params }, transfer);
     });
+  }
+
+  /**
+   * The watched call that has been quiet longest: its method and how many
+   * seconds nothing has happened. Null when none is running.
+   */
+  stalled(now = Date.now()): { method: string; seconds: number } | null {
+    let worst: { method: string; quiet: number } | null = null;
+    for (const c of this.inflight.values()) {
+      const quiet = now - Math.max(c.started, this.activityAt);
+      if (!worst || quiet > worst.quiet) worst = { method: c.method, quiet };
+    }
+    return worst && { method: worst.method, seconds: Math.floor(worst.quiet / 1000) };
+  }
+
+  /**
+   * The user's Cancel for stuck calls: every network connection in the Worker
+   * fails now, which ends whatever waits on one. If those calls still haven't
+   * ended a few seconds later (the Worker itself is stuck), it is restarted:
+   * returns "restarted", and the caller sends the connection settings again.
+   */
+  async cancelStuck(): Promise<"cancelled" | "restarted"> {
+    const stuck = [...this.inflight.keys()];
+    const within = <T>(p: Promise<T>, ms: number) =>
+      Promise.race([p.then(() => true, () => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+    await within(this.call("cancelNetwork", {}), 2000);
+    const deadline = Date.now() + 3000;
+    while (stuck.some((id) => this.pending.has(id)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (stuck.some((id) => this.pending.has(id))) {
+      this.restart();
+      return "restarted";
+    }
+    return "cancelled";
   }
 
   /** A fresh id for a long operation, and its progress subscription. */

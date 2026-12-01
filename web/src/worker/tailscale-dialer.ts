@@ -14,6 +14,12 @@
 // (write() returns a Promise), and report how they end (onClose), so no
 // pacing or read timeouts are needed here. The module loads tailscale-web
 // lazily: its ~32 MB WASM is fetched only when Mode A starts.
+//
+// When the node goes down (the Go program stops, or the backend leaves
+// Running for good), every connection over it and every dial in flight
+// fails at once with a message that says so, instead of waiting forever;
+// dials fail fast until it's back. cancelAll() does the same on the user's
+// word (the page's Cancel).
 
 import type { JsDialer, JsSocket } from "../engine-pkg/siw_engine";
 import type { NetworkPeer, SubnetRoute } from "../engine-client/protocol";
@@ -92,6 +98,7 @@ function onGoLogLine(line: string): void {
     const backendState = st[1];
     if (backendState === "Running" && state.phase === "needs-login") setState({ backendState, phase: "starting" });
     else setState({ backendState });
+    watchBackend(backendState);
   }
   const derp = HOME_DERP.exec(line);
   if (derp) setState({ derpRegion: derp[1] });
@@ -120,6 +127,64 @@ function installLogTap(): void {
   fs.__siwTap = true;
 }
 
+// --- health -------------------------------------------------------------------
+
+/** Connections and dials in flight, failed at once when the node goes down. */
+const live = new Set<TailscaleSocket>();
+const dialing = new Set<(e: Error) => void>();
+/** Why connections over the tailnet can't work now; null while they can. */
+let down: string | null = null;
+let downTimer: ReturnType<typeof setTimeout> | null = null;
+/** How long the backend may be away from Running (reconnecting) before connections fail. */
+const DOWN_GRACE_MS = 20_000;
+/** A write the tailnet hasn't taken in this long means the path is gone. */
+const WRITE_STALL_MS = 60_000;
+
+function downError(why: string): Error {
+  return dialError("transport", `Tailscale disconnected (${why}): reconnect in Settings › Connection`);
+}
+
+/** Ends every connection over the tailnet and every dial in flight with `err`. */
+function failAll(err: Error): void {
+  for (const reject of [...dialing]) reject(err);
+  dialing.clear();
+  for (const s of [...live]) s.fail(err);
+}
+
+function wentDown(why: string): void {
+  down = why;
+  failAll(downError(why));
+}
+
+/** The user gave up on what's running: fail it all now. */
+export function cancelAll(): void {
+  failAll(dialError("transport", "cancelled"));
+}
+
+/** States after which the node won't carry traffic without the user (sign-in, restart). */
+const STOPPED = new Set(["NeedsLogin", "NeedsMachineAuth", "Stopped", "NoState"]);
+
+function watchBackend(backendState: string): void {
+  if (backendState === "Running") {
+    if (downTimer) clearTimeout(downTimer);
+    downTimer = null;
+    down = null;
+    return;
+  }
+  if (state.phase !== "running" && !down) return; // still starting up
+  if (STOPPED.has(backendState)) {
+    if (downTimer) clearTimeout(downTimer);
+    downTimer = null;
+    wentDown(`state ${backendState}`);
+  } else if (!downTimer && !down) {
+    // Starting again (reconnecting): give it a moment.
+    downTimer = setTimeout(() => {
+      downTimer = null;
+      if (state.backendState !== "Running") wentDown(`state ${state.backendState ?? "unknown"}`);
+    }, DOWN_GRACE_MS);
+  }
+}
+
 // --- init ---------------------------------------------------------------------
 
 function errorMessage(e: unknown): string {
@@ -141,6 +206,13 @@ export function initTailscale(opts: TailscaleInitOptions): Promise<void> {
     setState({ phase: "loading" });
     const mod = await import("./tsweb");
     installLogTap();
+    const stopWatching = mod.onExit(() => {
+      stopWatching();
+      network = null;
+      if (initPromise === p) initPromise = null;
+      setState({ phase: "error", error: "tailscale-web stopped: connect again" });
+      wentDown("tailscale-web stopped");
+    });
     setState({ phase: "starting" });
     const storage = opts.storage ?? (await openNodeStateStorage());
     await mod.network.init({
@@ -157,6 +229,7 @@ export function initTailscale(opts: TailscaleInitOptions): Promise<void> {
     network = mod.network;
     if (opts.acceptRoutes !== undefined) await mod.network.setAcceptRoutes(opts.acceptRoutes);
     if (opts.exitNode) await mod.network.setExitNode(opts.exitNode);
+    down = null;
     setState({ phase: "running", ipv4: mod.network.localIPv4(), ipv6: mod.network.localIPv6() });
   })();
   initPromise = p;
@@ -168,7 +241,8 @@ export function initTailscale(opts: TailscaleInitOptions): Promise<void> {
 }
 
 function requireNetwork(): TailscaleNetwork {
-  if (!network) throw Object.assign(new Error("Tailscale is not running"), { code: "transport" });
+  if (!network) throw Object.assign(new Error("Tailscale is not connected: connect in Settings › Connection"), { code: "transport" });
+  if (down) throw downError(down);
   return network;
 }
 
@@ -273,8 +347,23 @@ class TailscaleSocket implements JsSocket {
   private endError: Error | null = null;
 
   constructor(private conn: Connection) {
+    live.add(this);
     conn.onData((data) => this.push(data));
     conn.onClose((error) => this.end(error));
+  }
+
+  /** Ends it from our side with `err`: pending and later reads and writes get it. */
+  fail(err: Error): void {
+    if (this.closed && this.endError) return;
+    live.delete(this);
+    this.endError = err;
+    this.closed = true;
+    try {
+      this.conn.close();
+    } catch {
+      // Already closed on the Go side.
+    }
+    for (const w of this.waiting.splice(0)) w.reject(err);
   }
 
   private push(chunk: Uint8Array): void {
@@ -285,6 +374,8 @@ class TailscaleSocket implements JsSocket {
   }
 
   private end(error: string | null): void {
+    live.delete(this);
+    if (this.endError) return; // we ended it first
     if (error) this.endError = dialError(/refused/i.test(error) ? "refused" : /reset/i.test(error) ? "reset" : "transport", error);
     this.closed = true;
     for (const w of this.waiting.splice(0)) {
@@ -302,14 +393,26 @@ class TailscaleSocket implements JsSocket {
 
   async write(chunk: Uint8Array): Promise<void> {
     if (this.closed) throw this.endError ?? dialError("transport", "socket closed");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(dialError("timeout", `nothing could be sent for ${WRITE_STALL_MS / 1000} s: the connection is gone`)),
+        WRITE_STALL_MS,
+      );
+    });
     try {
-      await this.conn.write(chunk);
+      await Promise.race([this.conn.write(chunk), stalled]);
     } catch (e) {
-      throw dialError("transport", errorMessage(e));
+      const err = (e as { code?: string }).code ? (e as Error) : dialError("transport", errorMessage(e));
+      this.fail(this.endError ?? err);
+      throw this.endError ?? err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   close(): void {
+    live.delete(this);
     this.closed = true;
     try {
       this.conn.close();
@@ -337,11 +440,15 @@ export function tailscaleDialer(opts: { timeoutMs?: number } = {}): JsDialer {
       }
       return new Promise<JsSocket>((resolve, reject) => {
         let settled = false;
-        const timer = setTimeout(() => {
+        const giveUp = (e: Error) => {
           if (settled) return;
           settled = true;
-          reject(dialError("timeout", `${addr}: no answer in ${Math.round(timeoutMs / 1000)} s`));
-        }, timeoutMs);
+          clearTimeout(timer);
+          dialing.delete(giveUp);
+          reject(e);
+        };
+        dialing.add(giveUp);
+        const timer = setTimeout(() => giveUp(dialError("timeout", `${addr}: no answer in ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
         net.dialTCP(addr).then(
           (conn) => {
             if (settled) {
@@ -350,14 +457,10 @@ export function tailscaleDialer(opts: { timeoutMs?: number } = {}): JsDialer {
             }
             settled = true;
             clearTimeout(timer);
+            dialing.delete(giveUp);
             resolve(new TailscaleSocket(conn));
           },
-          (e) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            reject(mapDialError(e, addr));
-          },
+          (e) => giveUp(mapDialError(e, addr)),
         );
       });
     },

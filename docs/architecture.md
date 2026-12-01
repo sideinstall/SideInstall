@@ -72,6 +72,12 @@ interface WebTun {
 
 L3 的細節（WireGuard、TCP/IP 堆疊）都藏在後端裡面，網頁其他部分只看到 TCP 串流。
 
+斷線時要回錯誤，不能讓操作一直等（2026-12-01）：
+
+- tailscale-web：Go 程式停了（panic 之類），或節點的狀態離開 Running（NeedsLogin、Stopped 等立刻；重連中的 Starting 等 20 秒），所有經 tailnet 的連線和進行中的撥號立刻失敗，錯誤寫明「Tailscale disconnected…到設定 › 連線重新連線」；恢復前的撥號也直接失敗。一次寫入 60 秒都送不出去，就當成連線斷了。
+- Wisp：WebSocket 關掉時本來就會讓所有 stream 失敗。
+- 頁面：會自己結束的操作（裝置、Apple、下載、安裝、續簽、網路除錯）超過 20 秒沒有任何進度，就顯示提示和「取消」（`app/StallBanner.svelte`）。取消會讓 Worker 裡所有網路連線立刻失敗（`cancelNetwork`）；3 秒後還沒結束，就重開 engine Worker，再送一次連線設定（Tailscale 用存好的節點狀態自己重連）。配對、登入、Tailscale 登入這些在等使用者的操作不算。
+
 ### 4.2 模式 A：Tailscale（瀏覽器內）
 
 給普通使用者，預設選這個。

@@ -172,6 +172,10 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 
 ICMP、traceroute 和 UDP 是我們自己編的 tailscale-web 加的（`third_party/tailscale-web`）：ICMP 和 UDP 探測直接用 netstack 裡的 gVisor stack（用 reflection 讀 netstack.Impl 沒匯出的 `ipstack`），換 tailscale 版本時要確認這個欄位還在（找不到會直接報錯，不會亂跑）。
 
+### 操作卡住時
+
+沒有進度超過 20 秒，頁面上方會出現提示和「取消」。測法：寫一個完成 Wisp 握手後就不再回應的假 relay（回一個 stream 0 的 CONTINUE，之後什麼都不回），「設定 › 連線 › 開發用」指向它，再用「網路除錯 › curl」發一個請求。第 20 秒出現提示，按「取消」不到 1 秒就結束並顯示「已取消。」（2026-12-01 在內建瀏覽器測過）。tailscale-web 斷線的情形由 `tailscale-dialer.test.ts` 測（Go 程式停掉、取消）。
+
 ## 13. 經出口節點連小幫手（輸入位址時）
 
 iPhone 自己當出口節點時，網頁經 tailscale-web 連不到小幫手的區網位址：出口節點一定會擋掉私有 IPv4，也會擋掉它自己網卡上的網段，IPv6 的 /64 也算（tailscale.com 的 `ipn/ipnlocal/local.go`，`shrinkDefaultRoute`；細節見 architecture.md 第 5.4 節）。所以經 iPhone 出口節點只連得到不在 iPhone 同一個網段的小幫手，例如另一個 IPv6 前綴上的 VM。一般家裡只有一個 /64，這條路不通：
