@@ -18,7 +18,10 @@ import init, {
   inspectIpa,
   inspectPairingFile,
   openDeviceSession,
+  pairPrepare,
+  pairRaw,
   pairViaHelper,
+  decodeQr,
   s1Connect,
   version,
   type JsDialer,
@@ -229,6 +232,64 @@ function closeNetSession(id: string) {
   for (const sock of s.sockets.values()) sock.close();
 }
 
+/** The iPhone gets 10 minutes to connect, as in the engine (pair_host.rs). */
+const WAIT_DEVICE_MS = 10 * 60_000;
+const MDNS_GROUP = "224.0.0.251";
+
+/**
+ * Wireless Pair › Direct: the page's own connection does the helper's two
+ * jobs. It listens for the iPhone on the page's address and sends the
+ * announcement to the mDNS group every 2 s; the connection it accepts goes
+ * to the engine as it is (pairRaw). Today only Tailscale can listen, and a
+ * stock client doesn't put multicast on the iPhone's LAN: this is for a
+ * connection that does (a modified client, a Wisp relay on that LAN that can
+ * listen, a local VPN of our own).
+ */
+async function pairDirect(hostName: string): Promise<string> {
+  if (connection?.mode !== "tailscale" || !tailscaleStarted) {
+    throw codeError("unsupported", "Direct pairing needs a connection that can listen for the iPhone: today only Tailscale (Settings › Connection).");
+  }
+  const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
+  let take: ((sock: JsSocket) => void) | null = null;
+  const iphone = new Promise<JsSocket>((resolve) => (take = resolve));
+  const listener = await tailscale.listen(0, (sock) => {
+    // One iPhone: later connections aren't this pairing's.
+    if (take) {
+      take(sock);
+      take = null;
+    } else sock.close();
+  });
+  let udp: JsSocket | null = null;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let goodbye: Uint8Array | null = null;
+  try {
+    const address = tailscaleStatus().ipv4;
+    if (!address) throw codeError("unsupported", "This page has no tailnet IPv4 address yet.");
+    const prepared = JSON.parse(pairPrepare(hostName, address, listener.port)) as { identity: string; announce: string; goodbye: string };
+    const announce = decodeBase64(prepared.announce);
+    goodbye = decodeBase64(prepared.goodbye);
+    try {
+      udp = await tailscale.dialUdp(MDNS_GROUP, 5353);
+      await udp.write(announce);
+    } catch (e) {
+      throw codeError("mdns_failed", `Couldn't send the mDNS announcement through this connection: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const sock = udp;
+    timer = setInterval(() => void sock.write(announce).catch(() => {}), 2000);
+    onEvent(JSON.stringify({ stage: "advertising", helper: "direct", hostName }));
+    const accepted = await withTimeout(iphone, WAIT_DEVICE_MS, "the iPhone");
+    clearInterval(timer);
+    return await pairRaw({ dial: async () => accepted }, prepared.identity, address, listener.port, onEvent);
+  } finally {
+    clearInterval(timer);
+    if (udp) {
+      if (goodbye) await udp.write(goodbye).catch(() => {});
+      udp.close();
+    }
+    listener.close();
+  }
+}
+
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(codeError("timeout", `${what}: no answer in ${Math.round(ms / 1000)} s`)), ms);
@@ -387,6 +448,21 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
       const d = channel ? portDialer(channel) : bridgeUrl ? bridgeDialer(bridgeUrl) : dialer();
       return JSON.parse(await pairViaHelper(d, helperHost, helperPort, devicePort, hostName, onEvent));
+    }
+    case "pairPrepare": {
+      const { hostName, address, devicePort } = req.params;
+      return JSON.parse(pairPrepare(hostName, address, devicePort));
+    }
+    case "pairRaw": {
+      const { identity, host, port } = req.params;
+      const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
+      return JSON.parse(await pairRaw(dialer(), identity, host, port, onEvent));
+    }
+    case "pairDirect":
+      return JSON.parse(await pairDirect(req.params.hostName));
+    case "decodeQr": {
+      const { width, height, luma } = req.params;
+      return decodeQr(width, height, luma) ?? null;
     }
     case "findPairingPort": {
       const op = `port:${req.params.host}`;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { helperLinkAddresses, helperLinkOffer, pickHelper } from "./helper-link";
+import { helperLinkAddresses, helperLinkOffer, parseHelperInput, pickHelper } from "./helper-link";
 
 describe("helper link", () => {
   it("reads the addresses from the hash", () => {
@@ -42,5 +42,23 @@ describe("helper link", () => {
     expect(offer?.fingerprint.endsWith("1E:1F")).toBe(true);
     expect(helperLinkOffer("#/devices?pair&helper=192.168.1.10")).toBeNull();
     expect(helperLinkOffer(`#/devices?rtc=ab.cd.${fp}`)).toBeNull();
+  });
+
+  it("takes a link from any site, or an address", () => {
+    const rtc = "abcdefgh.abcdefghijklmnopqrstuvwx.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+    const link = parseHelperInput(`https://example.test/sub/#/devices?pair&helper=192.168.1.10,%5B2001:db8::10%5D:50892&rtc=${rtc}`, 50891);
+    expect(link).toMatchObject({
+      kind: "link",
+      candidates: [
+        { host: "192.168.1.10", port: 50891 },
+        { host: "2001:db8::10", port: 50892 },
+      ],
+      offer: { ufrag: "abcdefgh" },
+    });
+    expect(parseHelperInput("devices?pair&helper=10.0.0.2", 50891)).toMatchObject({ kind: "link", offer: null });
+    expect(parseHelperInput(" 10.0.0.2:6000 ", 50891)).toEqual({ kind: "address", address: { host: "10.0.0.2", port: 6000 } });
+    expect(parseHelperInput("https://example.test/#/devices?pair", 50891)).toBeNull();
+    expect(parseHelperInput("hello", 50891)).toBeNull();
+    expect(parseHelperInput("", 50891)).toBeNull();
   });
 });

@@ -369,6 +369,7 @@ sequenceDiagram
 | SideStore、SideStep | AGPL-3.0 | 只參考，不沿用程式碼 |
 | unicorn（網頁內 anisette 用） | GPLv2 | 做成獨立的選用模組，主程式不連結它（第 8 節；[sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine)） |
 | BariStore | MIT | `mdns.rs` 和小幫手的 `dns.rs` 參考它的 mDNS 封包格式，授權文字在 `THIRD_PARTY_NOTICES.md` |
+| rqrr | (MIT OR Apache-2.0) AND ISC | 網頁裡掃 QR code（`qr.rs`），沒有 `BarcodeDetector` 時用；ISC 的部分來自 quirc |
 | Anisette.py | MIT | 網頁內 anisette 的參考實作 |
 | anisette-js | 沒有授權檔 | 只能參考，不沿用程式碼 |
 | Apple 的 `libCoreADI.so`、`libstoreservicescore.so` | Apple 專有 | 不放在我們的網站上；由使用者的瀏覽器直接從 Apple 下載 |
@@ -399,7 +400,7 @@ M0 開始寫正式程式前，先用最少的程式碼確認這幾件事。任�
 
 | 部分 | 寫好的 | 測過的 | 還沒驗證 |
 |---|---|---|---|
-| 配對（M0） | `pairViaHelper`、兩個小幫手、找配對埠（`findPairingPort`）、`DeviceSession`（RSD、列 App、描述檔） | 假 iPhone 到 M4（上一段） | 真 iPhone 的 M5、M6 和之後的連線 |
+| 配對（M0） | `pairViaHelper`、兩個小幫手、手動轉送和直接配對（`pairPrepare`、`pairRaw`、worker 的 `pairDirect`）、網頁裡掃 QR code（`decodeQr`）、找配對埠（`findPairingPort`）、`DeviceSession`（RSD、列 App、描述檔） | 假 iPhone 到 M4（上一段）：經小幫手（WebRTC）和經 socat 的手動轉送都跑過；QR code 正反色都讀得出來 | 真 iPhone 的 M5、M6 和之後的連線；直接配對（要能 listen 和送多播的連線）；iPhone 上的相機掃描 |
 | Apple 帳號（M1） | `siw-apple`：GrandSlam 登入、雙重認證（信任裝置、簡訊、語音、重送）、anisette v3、團隊、憑證、App ID、App Group、描述檔 | 單元測試；原生跑過幾個連 Apple 的測試（不登入） | 用測試 Apple ID 真的登入 |
 | 簽署和安裝（M2） | `siw-sign`：IPA 簽署（SHA-1 + SHA-256 CodeDirectory、CMS 加 WWDR 鏈）、CSR、p12；`installApp`、`refreshApp`（只換描述檔）；接手別的工具裝的 App | 單元測試；簽出來的檔案 `codesign` 結構檢查通過；接手的畫面在瀏覽器裡用假的 engine 回應走過 | 裝到真 iPhone、打開、續簽；接手 SideStore 裝的 App 再續簽 |
 | 狀態和提醒（M3） | vault、匯出匯入、App 清單和到期倒數、`.ics`、`navigator.storage.persist()` | vitest 67 項 | Safari 上的 IndexedDB、OPFS |

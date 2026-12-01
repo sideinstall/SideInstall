@@ -53,6 +53,14 @@ export type EngineRequest = { id: number } & (
         channel?: MessagePort;
       };
     }
+  /** Manual Relay: a new pairing identity and its mDNS packets, for `pairRaw`. */
+  | { method: "pairPrepare"; params: { hostName: string; address: string; devicePort: number } }
+  /** Manual Relay: pairs over the relay at host:port (socat), with the identity from `pairPrepare`. */
+  | { method: "pairRaw"; params: { identity: string; host: string; port: number } }
+  /** Direct: the page's own connection listens for the iPhone and sends the announcement. */
+  | { method: "pairDirect"; params: { hostName: string } }
+  /** The text of a QR code in a greyscale frame (one byte a pixel), or null. */
+  | { method: "decodeQr"; params: { width: number; height: number; luma: Uint8Array } }
   | { method: "findPairingPort"; params: { host: string; hint: number } }
   | { method: "deviceConnect"; params: { target: DeviceTarget } }
   | { method: "deviceForget"; params: { deviceId: string } }
@@ -92,9 +100,16 @@ export type EngineResponse =
   | { type: "response"; id: number; ok: true; result: unknown }
   | { type: "response"; id: number; ok: false; error: EngineError };
 
-/** Progress of `pairViaHelper`, in order. */
+/** A pairing identity for `pairRaw` (secret: it holds the key; keep it in memory) and its mDNS packets (base64). */
+export interface PreparedPairing {
+  identity: string;
+  announce: string;
+  goodbye: string;
+}
+
+/** Progress of `pairViaHelper`, `pairRaw` and `pairDirect`, in order. */
 export type PairingEvent =
-  | { stage: "advertising"; helper: string; hostName: string }
+  | { stage: "advertising"; helper?: string; hostName: string }
   | { stage: "device_connected"; deviceIp: string }
   | { stage: "code"; code: string }
   | { stage: "paired" };
@@ -422,6 +437,10 @@ export interface EngineResults {
   generateTestPairingFile: Uint8Array;
   s1Connect: S1Result;
   pairViaHelper: PairResult;
+  pairPrepare: PreparedPairing;
+  pairRaw: PairResult;
+  pairDirect: PairResult;
+  decodeQr: string | null;
   findPairingPort: number;
   deviceConnect: DeviceInfo;
   deviceForget: null;

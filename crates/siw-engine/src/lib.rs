@@ -12,6 +12,7 @@ mod logging;
 pub mod mdns;
 pub mod pair_host;
 pub mod pairing_file;
+mod qr;
 mod time;
 
 use std::future::Future;

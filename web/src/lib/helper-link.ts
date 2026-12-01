@@ -55,3 +55,25 @@ export function helperLinkOffer(hash: string): RtcOffer | null {
   const hex = Array.from(bin, (c) => c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"));
   return { ufrag: m[1], pwd: m[2], fingerprint: hex.join(":") };
 }
+
+/**
+ * What Wireless Pair › Relay Helper's connection field holds: the helper's
+ * link (from its QR code, scanned here or by the camera, or pasted; any
+ * site's, only the part after "?" counts), or the helper's address typed in
+ * ("IP", "IP:port", "[IPv6]:port") to reach it over the page's connection.
+ */
+export type HelperTarget =
+  | { kind: "link"; candidates: HostPort[]; offer: RtcOffer | null }
+  | { kind: "address"; address: HostPort };
+
+export function parseHelperInput(text: string, defaultPort: number): HelperTarget | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (/[?&]helper=/.test(t)) {
+    const hash = t.includes("#") ? t.slice(t.indexOf("#")) : t;
+    const candidates = helperLinkAddresses(hash, defaultPort);
+    return candidates.length ? { kind: "link", candidates, offer: helperLinkOffer(hash) } : null;
+  }
+  const address = parseHostPort(t, defaultPort);
+  return address ? { kind: "address", address } : null;
+}

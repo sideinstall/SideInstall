@@ -21,7 +21,7 @@ The pairing helper lives in [sideinstall/PairingHelper](https://github.com/sidei
 
 Libraries used as dependencies, not copied, are credited in
 [docs/code-architecture.md](docs/code-architecture.md) section 12. They include
-jkcoxson/idevice (MIT), whose `PairableHost` runs the pairing, and tailscale.com (BSD-3-Clause) and gVisor (Apache-2.0), which the tailscale-web build compiles in.
+jkcoxson/idevice (MIT), whose `PairableHost` runs the pairing, rqrr ((MIT OR Apache-2.0) AND ISC, a Rust port of quirc), which reads QR codes in the page, and tailscale.com (BSD-3-Clause) and gVisor (Apache-2.0), which the tailscale-web build compiles in.
 
 ## BariStore
 

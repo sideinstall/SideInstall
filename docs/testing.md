@@ -126,7 +126,7 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
    - 小幫手在 [PairingHelper](https://github.com/sideinstall/PairingHelper)：Rust 版在它的 clone 裡 `cargo run -- --site http://<Mac 的 IP>:5173/`（QR code 才會指向開發用網站），或 Swift 版 `swift swift/pair-helper.swift --site …`（Mac、iPad）。都聽 50891 等網頁連進來，啟動時會印出這台電腦的 IP。掃 Rust 版的 QR code 會經 WebRTC 直接連，不經 Wisp（第 15 節）；這一節測的是輸入位址、經 Wisp 的路線。
    - `wispproxy --dev` 聽 `0.0.0.0:8790`，放行這台 Mac 所在的私有網段（49152–65535 埠：小幫手和 iPhone）、Apple 和 anisette 主機；只接受從 localhost 或 `http://<這台 Mac 的私有 IP>:5173` 載入的網頁。它不放行 127.0.0.1，小幫手的 IP 要填區網 IP。
 3. iPhone 的 Safari 打開 `http://<Mac 的 IP>:5173/#/settings`，連線方式選「開發用」，網址填 `ws://<Mac 的 IP>:8790/wisp/`。
-4. 到「裝置 › 在這裡配對」，填小幫手的 IP，按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
+4. 到「裝置 › 加入 iPhone › 無線配對 › 配對小幫手」，在「連線網址」只填小幫手的 IP，按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
 5. 配對完成後 iPhone 會加進「裝置」頁，也可以下載 pairing file。
 
 沒有 iPhone 時，可以用假 iPhone 測前半段。Rust 版小幫手的 iPhone 埠是 50890（被佔走時會印出改用的埠）；Swift 版的埠由系統決定，先用 `dns-sd -B _remotepairing-pairable-host._tcp local.` 找到執行個體，再用 `dns-sd -L <執行個體> _remotepairing-pairable-host._tcp local.` 查埠：
@@ -144,7 +144,7 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 1. 「設定 › 連線」選 Tailscale。控制伺服器可以不填（預設用 Tailscale 的）。下面只有一個主按鈕，一路按下去：「連上 Tailscale」→（連線中…）→「登入 Tailscale」（開新分頁登入，完成後回到原本的分頁）→「前往加入裝置」。失敗時同一個按鈕變成「重試」（換一個新的 engine Worker 重來）。登入過之後，重新載入網頁會自動連回 tailnet。
 2. 連上之後選出口節點。清單顯示 tailnet 上的機器名稱（MagicDNS 名稱，例如 `iphone171`，跟管理後台一樣），不是節點自己回報的 hostname。
 3. 主按鈕下面的「中斷 Tailscale 連線」會停掉這個網頁的節點（換一個新的 engine Worker，因為 tailscale-web 沒有關閉的呼叫），登入資料保留；之後重新載入也不會自動連，直到再按「連上 Tailscale」。
-4. 「裝置」頁、匯入和「在這裡配對」的 IP 欄是選單：tailnet 上同類的節點（iPhone／iPad 是 `iOS`，Apple TV 是 `tvOS`，看裝置型號決定）列在前面，其他主機另一組，也可以自己輸入。位址是空的時候，預設填出口節點（如果它是同類的 Apple 裝置，也就是 iPhone 自己當出口節點的情況），否則填最可能的在線節點。選擇不會連線，按「連線測試」才會連。
+4. 「裝置」頁、匯入配對和無線配對的 IP 欄是選單：tailnet 上同類的節點（iPhone／iPad 是 `iOS`，Apple TV 是 `tvOS`，看裝置型號決定）列在前面，其他主機另一組，也可以自己輸入。位址是空的時候，預設填出口節點（如果它是同類的 Apple 裝置，也就是 iPhone 自己當出口節點的情況），否則填最可能的在線節點。選擇不會連線，按「連線測試」才會連。
 
 節點清單來自 tailscale-web 的 `getRoutes()`（每個節點自己的 100.x/32 和名稱）和 `status()` 的文字（OS、在不在線）。`status()` 的格式沒有文件，只照 `tailscale status` 的欄位寬鬆地讀；讀不到任何 OS 時就列出所有節點。Wisp 和開發模式改從 relay 的 `GET /api/peers` 拿清單（WISPProxy；舊版 relay 沒有這個 API，就只能自己輸入）。
 
@@ -152,7 +152,7 @@ cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890
 
 ### 配對時連不到小幫手
 
-「在這裡配對」會分階段顯示：連小幫手（目標 IP:埠、經哪條路、秒數）→ 小幫手開始廣播（小窗依序亮起「設定 › 隱私權與安全性 › 開發者模式 › 與 Sideinstall Web 配對」）→ iPhone 連上（輸入密碼）→ 配對碼。卡在第一步，就是網頁連不到小幫手：
+「無線配對」會分階段顯示：連小幫手（目標 IP:埠、經哪條路、秒數）→ 小幫手開始廣播（小窗依序亮起「設定 › 隱私權與安全性 › 開發者模式 › 與 Sideinstall Web 配對」）→ iPhone 連上（輸入密碼）→ 配對碼。卡在第一步，就是網頁連不到小幫手：
 
 - 看「經哪條路」：顯示「經 WebRTC，直接在區網」時看第 15 節。模式 A 要顯示「經 subnet router …」才連得到小幫手的區網 IP。顯示「只有出口節點」或「沒有 subnet router 涵蓋」的話，讓小幫手那台裝 Tailscale 並 `tailscale set --advertise-routes=<網段>`，再到 admin console 核准。出口節點不會轉送到它自己那一側的區網（第 13 節）。
 - 在小幫手那台抓包：`sudo tcpdump -ni any 'tcp port 50891 or udp port 5353'`（小幫手聽別的埠就換成那個埠）。網頁的連線是 TCP，mDNS 廣播是 UDP 5353。
@@ -199,7 +199,7 @@ sh scripts/build.sh
 
 - 建好的檔案在 `dist/`，發佈時放進 GitHub release（`gh release create`）。網站的 `helper.sh` 從最新的 release 下載。
 - 在本機試安裝腳本，不從 release 下載：`SIW_HELPER_BASE=file://$PWD/dist sh install.sh --version`。
-- QR code：小幫手啟動時印出的連結（QR code 下面那行）可以直接在瀏覽器打開，應該會打開「裝置 › 在這裡配對」、填好位址，並把其他位址列成按鈕。開發用網站加 `--site http://<Mac 的 IP>:5173/`。
+- QR code：小幫手啟動時印出的連結（QR code 下面那行）可以直接在瀏覽器打開，應該會打開「裝置 › 無線配對 › 配對小幫手」，「連線網址」填好這個連結。開發用網站加 `--site http://<Mac 的 IP>:5173/`。
 - Linux 版可以在 Docker 裡跑（要把 50890、50891 對應出來；容器裡的 mDNS 到不了實體網路，只能測連線那一段）。Docker Desktop 沒有分享專案所在的磁碟時（掛進去會是空資料夾），用 `docker create` 加 `docker cp` 把執行檔放進去。
 - Windows：這裡沒有 Windows 可以測，由 PairingHelper 的 GitHub Actions（`.github/workflows/ci.yml`）在 Linux、macOS、Windows（MSVC，和網站上 exe 用的 GNU 工具鏈）跑 `cargo test` 和 clippy。`tests/session.rs` 會啟動建好的執行檔，在 loopback 上走完一次：網頁的 hello、`SIWA`、iPhone 連進來、`SIWD`、兩個方向互傳資料。真的在 Windows 上點兩下、防火牆、SmartScreen 和多播到 iPhone，要在實機上測。本機要建 Windows 版得先裝 mingw-w64（`brew install mingw-w64`）。
 - WebRTC 的部分（`src/rtc`）：`cargo test` 裡的 `rtc::tests::a_browser_stack_connects_and_talks` 用 str0m 扮演瀏覽器，走完 ICE-lite、DTLS、SCTP，兩個方向各送幾 KB。str0m 會編 aws-lc（要 cmake），所以只在 Linux 和 macOS 跑，Windows 的 CI 跳過這個測試。瀏覽器上的測試見第 15 節。
@@ -212,7 +212,7 @@ Rust 版小幫手的 QR code 帶著 WebRTC 的 offer（`rtc=`），掃描打開�
 沒有 iPhone 時，在 Mac 上測：
 
 1. `npm --workspace web run dev`，再在 PairingHelper 的 clone 裡執行 `cargo run -- --site http://localhost:5173/`。
-2. 在瀏覽器打開小幫手印出的連結（QR code 下面那行）。「2.」那一步應該顯示「從小幫手的 QR code 打開：會經 WebRTC 直接在區網連小幫手」和位址清單。
+2. 在瀏覽器打開小幫手印出的連結（QR code 下面那行），或把它貼進「無線配對 › 配對小幫手」的「連線網址」。欄位下面應該顯示「會經 WebRTC 直接在區網連小幫手」和位址清單。連結裡的位址要用區網 IP：Chromium 的 WebRTC 不會連 127.0.0.1。
 3. 按「開始配對」。小幫手印出 `Page connected from … (WebRTC).` 和 `Announcing on …`，網頁顯示「已開始廣播」。
 4. 用第 10 節的假 iPhone 接著跑（`fake_iphone 127.0.0.1:50890 --pin-file <檔案>`，把網頁上的配對碼寫進那個檔案），應該跑到 M4（`missing string field remotepairing_udid`）。
 
@@ -229,4 +229,19 @@ Rust 版小幫手的 QR code 帶著 WebRTC 的 offer（`rtc=`），掃描打開�
 
 - 小幫手每次執行的 QR code 都不一樣（ICE 密碼和憑證都是新的）；重新執行後要重新掃。
 - 在小幫手那台抓包：`sudo tcpdump -ni any 'udp port 50891'`。看得到 iPhone 送來的 STUN（binding request）卻沒有後續，多半是密碼不對（舊的 QR code）；完全沒有封包，就是 iPhone 到不了這台（不同網段、防火牆、AP isolation）。
-- 也可以按「改成輸入位址」，改經 Tailscale 或 Wisp 連（第 10、11 節）。
+- 也可以在「連線網址」只填小幫手的 IP，改經 Tailscale 或 Wisp 連（第 10、11 節）。
+
+## 16. 在網頁裡掃 QR code
+
+「連線網址」旁的相機按鈕開 `app/QrScanner.svelte`。內建瀏覽器沒有相機，會顯示「找不到可以用的相機」；讀 QR code 的部分可以在主控台測：把 QR code 畫在 canvas 上，交給 `lib/qr-scan.ts` 的 `readQr`（瀏覽器有 `BarcodeDetector` 時用它），或直接呼叫 engine 的 `decodeQr`（rqrr），正反色各一次。`readQrFile` 用 canvas 轉成的 PNG 測「從照片選」。engine 這邊的 `cargo test` 也有正反色的測試（`qr::tests`）。真 iPhone 上要確認：Safari 會問相機權限、掃得到終端機和 Swift Playgrounds 顯示的 QR code，以及加到主畫面的網頁 App 也能開相機。
+
+## 17. 手動轉送（socat）
+
+沒有 iPhone 時，在 Mac 上用 socat 和假 iPhone 測：
+
+1. 開發用網站和 `wispproxy --dev`（第 10 節），連線方式選「開發用」。`--dev` 不放行 127.0.0.1，轉送的 IP 要填 Mac 的區網 IP。
+2. `socat TCP4-LISTEN:50891,reuseaddr TCP4-LISTEN:50890,reuseaddr`
+3. 「無線配對 › 手動轉送」填 Mac 的區網 IP，看封包（hex 裡應該有那個 IP 的 4 個位元組，例如 127.0.0.1 是 `7f 00 00 01`）和 socat 指令，按「開始配對」，網頁顯示「已連上轉送」。
+4. `fake_iphone 127.0.0.1:50890 --pin-file <檔案>`，把配對碼寫進檔案，應該跑到 M4（`missing string field remotepairing_udid`）。socat 配對一次就結束。
+
+2026-12-01 在內建瀏覽器上跑到 M4。真的在 iPhone 上用發包 App 和 socat 還沒測過。

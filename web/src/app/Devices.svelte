@@ -1,16 +1,18 @@
 <script lang="ts">
-  // The iPhones this app can install to, and adding one (pairing in the
-  // page, or a pairing file from another tool, as a file or pasted text);
-  // then the Apple IDs that sign the apps (AppleIds.svelte).
+  // The iPhones this app can install to, and adding one: Wireless Pair
+  // (Pair.svelte, iOS 27 and later) or Import Pair (ImportPair.svelte, a
+  // pairing file from another tool); then the Apple IDs that sign the apps
+  // (AppleIds.svelte).
   import { errorText } from "../engine-client";
   import type { DeviceInfo } from "../engine-client/protocol";
   import { t } from "../lib/i18n";
   import { app, saveState } from "../state/app-state.svelte";
-  import { pairingBytesFromText } from "../state/pairing-text";
+  import { thisIos, WIRELESS_PAIRING_IOS } from "../lib/ios-version";
   import type { DeviceRecord } from "../state/types";
-  import { connectDevice, currentApple, importPairingFile, removeDevice, setDeviceApple } from "./actions";
+  import { connectDevice, currentApple, removeDevice, setDeviceApple } from "./actions";
   import AppleIds from "./AppleIds.svelte";
   import HostPicker from "./HostPicker.svelte";
+  import ImportPair from "./ImportPair.svelte";
   import Pair from "./Pair.svelte";
 
   const s = $derived(app.state);
@@ -18,8 +20,15 @@
   let infos = $state<Record<string, DeviceInfo>>({});
   let errors = $state<Record<string, string>>({});
   let testing = $state<string | null>(null);
+  // This iPhone's iOS, if the browser says: before 27 there's no wireless
+  // pairing, so Import Pair is the one to show.
+  const ios = thisIos();
+  const oldIos = ios !== null && ios < WIRELESS_PAIRING_IOS;
   // "?pair": the pairing helper's QR code opens pairing directly.
-  let adding = $state<"pair" | "import" | null>(/[?&]pair\b/.test(location.hash) ? "pair" : null);
+  const opened = /[?&]pair\b/.test(location.hash);
+  let adding = $state<"pair" | "import">(opened || !oldIos ? "pair" : "import");
+  // The add card is open: by default only when there's no iPhone yet.
+  let addOpen = $state(opened || /[?&]add\b/.test(location.hash));
   // A QR code scanned while this page is already open (the helper restarted,
   // with a new offer) only changes the hash: start pairing over with it.
   let pairRun = $state(0);
@@ -27,17 +36,13 @@
     const onHash = () => {
       if (!/[?&]pair\b/.test(location.hash)) return;
       adding = "pair";
+      addOpen = true;
       pairRun++;
       addCard?.scrollIntoView({ block: "start", behavior: "smooth" });
     };
     addEventListener("hashchange", onHash);
     return () => removeEventListener("hashchange", onHash);
   });
-
-  let importName = $state("iPhone");
-  let importHost = $state("");
-  let importText = $state("");
-  let importError = $state<string | null>(null);
 
   // Settings › Connection's last step ("Go to Add Device") lands here.
   let addCard = $state<HTMLElement>();
@@ -77,30 +82,6 @@
     await removeDevice(d.id);
   }
 
-  async function importBytes(bytes: Uint8Array) {
-    importError = null;
-    try {
-      await importPairingFile(bytes, importName.trim() || "iPhone", importHost.trim());
-      importText = "";
-      adding = null;
-    } catch (e) {
-      importError = errorText(e);
-    }
-  }
-
-  async function onImportFile(ev: Event) {
-    const file = (ev.currentTarget as HTMLInputElement).files?.[0];
-    if (file) await importBytes(new Uint8Array(await file.arrayBuffer()));
-  }
-
-  async function onImportText() {
-    const bytes = pairingBytesFromText(importText);
-    if (!bytes) {
-      importError = t("import.notPlistText");
-      return;
-    }
-    await importBytes(bytes);
-  }
 </script>
 
 <div class="page-devices">
@@ -158,53 +139,38 @@
 
   <section class="card add" bind:this={addCard}>
     <h2>{t("devices.add")}</h2>
-    <div class="actions">
-      <button class="button" class:secondary={adding !== "pair"} type="button" onclick={() => (adding = adding === "pair" ? null : "pair")}>
-        {t("devices.addPair")}
-      </button>
-      <button class="button" class:secondary={adding !== "import"} type="button" onclick={() => (adding = adding === "import" ? null : "import")}>
-        {t("devices.addImport")}
-      </button>
-    </div>
-    {#if adding === "import"}
-      <label>
-        <span>{t("devices.name")}</span>
-        <input type="text" bind:value={importName} />
-      </label>
-      <HostPicker
-        value={importHost}
-        device={{ name: importName, model: "" }}
-        label={t("devices.host")}
-        onchange={(h) => (importHost = h)}
-      />
-      <label>
-        <span>{t("devices.file")}</span>
-        <input type="file" onchange={onImportFile} />
-        <small class="muted">{t("devices.fileHint")}</small>
-      </label>
-      <div class="paste">
-        <label for="pairing-text"><span>{t("import.pasteTitle")}</span></label>
-        <textarea
-          id="pairing-text"
-          bind:value={importText}
-          placeholder={'<?xml version="1.0" …'}
-          autocomplete="off"
-          autocapitalize="off"
-          spellcheck="false"
-        ></textarea>
-        <small class="muted">{t("import.pasteHint")}</small>
-        <div class="actions">
-          <button class="button small" type="button" disabled={!importText.trim()} onclick={onImportText}>{t("import.pasteImport")}</button>
-        </div>
+    {#if !addOpen && devices.length}
+      <div class="actions">
+        <button class="button secondary" type="button" onclick={() => (addOpen = true)}>{t("devices.addOpen")}</button>
       </div>
-      {#if importError}<p class="bad">{importError}</p>{/if}
+    {:else}
+      <fieldset class="segmented">
+        <legend class="visually-hidden">{t("devices.add")}</legend>
+        <label>
+          <input type="radio" name="add-how" value="pair" bind:group={adding} />
+          <span>{t("devices.addPair")}</span>
+        </label>
+        <label>
+          <input type="radio" name="add-how" value="import" bind:group={adding} />
+          <span>{t("devices.addImport")}</span>
+        </label>
+      </fieldset>
+      {#if adding === "pair"}
+        <p class="muted small" class:warn={oldIos}>
+          {oldIos ? t("devices.pairNeedsIos", { v: ios ?? "?" }) : ios === null ? t("devices.pairIosUnknown") : t("devices.pairIosOk", { v: ios })}
+        </p>
+      {:else}
+        <ImportPair {ios} onDone={() => (addOpen = false)} />
+      {/if}
     {/if}
   </section>
 
-  {#if adding === "pair"}
-    {#key pairRun}
-      <Pair onPaired={() => (adding = null)} />
-    {/key}
+  {#if addOpen || !devices.length}
+    {#if adding === "pair"}
+      {#key pairRun}
+        <Pair onPaired={() => (addOpen = false)} />
+      {/key}
+    {/if}
   {/if}
 
   <!-- "?apple": the Apps page's setup list sends people here to add one. -->
@@ -267,34 +233,6 @@
     font-weight: 400;
   }
 
-  input[type="text"],
-  textarea {
-    width: 100%;
-    min-height: var(--tap);
-    padding: 0 12px;
-    border: 1px solid var(--separator);
-    border-radius: 10px;
-    background: var(--bg);
-  }
-
-  small {
-    font-size: 0.82rem;
-  }
-
-  textarea {
-    min-height: 120px;
-    padding: 10px 12px;
-    font-family: ui-monospace, "SF Mono", Menlo, monospace;
-    font-size: 0.8rem;
-    color: var(--text);
-    resize: vertical;
-  }
-
-  .paste {
-    display: grid;
-    gap: 6px;
-  }
-
   .actions {
     display: flex;
     gap: 8px;
@@ -308,6 +246,14 @@
 
   .ok {
     color: var(--success);
+  }
+
+  .warn {
+    color: var(--warning);
+  }
+
+  .small {
+    font-size: 0.88rem;
   }
 
   .bad {
