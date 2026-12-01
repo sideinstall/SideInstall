@@ -157,7 +157,16 @@ class Engine {
     if (WATCHED.has(method)) this.inflight.set(id, { method, started: Date.now() });
     return new Promise<EngineResults[M]>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.worker.postMessage({ id, method, params }, transfer);
+      try {
+        this.worker.postMessage({ id, method, params }, transfer);
+      } catch (e) {
+        // Never sent (e.g. a state proxy among the params, which can't be
+        // cloned): say which call, and don't leave it looking stuck.
+        this.pending.delete(id);
+        this.inflight.delete(id);
+        const message = e instanceof Error ? e.message : String(e);
+        reject(new EngineCallError({ code: "not_sent", step: method, message }));
+      }
     });
   }
 

@@ -546,7 +546,8 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
         apple: apple.engineState,
         teamId: apple.teamId,
         certSerial: a.certSerial,
-        certSerials: a.certSerials,
+        // A copy: the record's array is a state proxy, which postMessage can't clone.
+        certSerials: a.certSerials && plain(a.certSerials),
         appIds: a.appIds.map((x) => ({ identifier: x.identifier })),
       },
       op,
