@@ -81,6 +81,10 @@ grep -q "return \"$url\" // published-site" "$site/wisp-relay.swift" || {
   echo "wisp-relay.swift: no published-site line to fill in" >&2
   exit 1
 }
+# The retired pairing helper's short URLs (older instructions, its README)
+# get the relay that replaced it.
+cp "$site/relay.sh" "$site/helper.sh"
+cp "$site/wisp-relay.swift" "$site/pair-helper.swift"
 # Serve files as they are (no Jekyll).
 touch "$site/.nojekyll"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
