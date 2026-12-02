@@ -22,15 +22,14 @@ import init, {
   pairPackets,
   pairPrepare,
   pairRaw,
-  pairViaHelper,
   decodeQr,
+  encodeQr,
   s1Connect,
   version,
   type JsDialer,
   type JsSocket,
 } from "../engine-pkg/siw_engine";
 import { bridgeDialer } from "./bridge-dialer";
-import { portDialer } from "./port-dialer";
 import { portTransport, wispDialer, wispDialerOver, type WispDialer, type WispUdpSocket } from "./wisp-dialer";
 import * as tailscale from "./tailscale-dialer";
 import type {
@@ -103,7 +102,7 @@ function currentWisp(): WispDialer | null {
   return null;
 }
 
-/** The dialer for everything: the iPhone, the helper, Apple, downloads. */
+/** The dialer for everything: the iPhone, Apple, downloads. */
 function dialer(): JsDialer {
   if (!connection) throw codeError("no_connection", "No connection set up: Settings › Connection.");
   switch (connection.mode) {
@@ -266,7 +265,7 @@ const WAIT_DEVICE_MS = 10 * 60_000;
 const MDNS_GROUP = "224.0.0.251";
 
 /**
- * Wireless Pair › Direct: the page's own connection does the helper's two
+ * Wireless Pair › Direct: the page's own connection does the two
  * jobs. It listens for the iPhone on the page's address and sends the
  * announcement to the mDNS group every 2 s; the connection it accepts goes
  * to the engine as it is (pairRaw). Today only Tailscale can listen, and a
@@ -337,11 +336,20 @@ async function pairDirectWisp(relay: WispDialer, hostName: string): Promise<stri
   if (!(await relay.hasSockets())) {
     throw codeError("unsupported", "This relay can't listen or send UDP: it needs WISPProxy with the socket extension and allow.listen / allow.udp rules.");
   }
-  const lan = (await relay.interfaces())
+  const usable = (await relay.interfaces())
     .filter((i) => i.lan)
-    .map((i) => ({ name: i.name, ipv4: i.addrs.map((a) => a.split("/")[0]).filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) }))
+    .map((i) => ({
+      name: i.name,
+      arrived: i.arrived === true,
+      ipv4: i.addrs.map((a) => a.split("/")[0]).filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)),
+    }))
     .filter((i) => i.ipv4.length > 0);
-  if (lan.length === 0) throw codeError("no_lan", "The relay's host has no LAN interface (up, multicast, with a private IPv4) to announce on.");
+  if (usable.length === 0) throw codeError("no_lan", "The relay's host has no LAN interface (up, multicast, with a private IPv4) to announce on.");
+  // The network this page came in from is the iPhone's (when the page runs
+  // on it): announce there only. Otherwise (a tailnet, a reverse proxy) on
+  // every LAN interface.
+  const arrived = usable.filter((i) => i.arrived);
+  const lan = arrived.length > 0 ? arrived : usable;
 
   const listener = await relay.listen("", DEVICE_PORT).catch(() => relay.listen("", 0));
   const sockets: Array<{ udp: WispUdpSocket; announce: Uint8Array; goodbye: Uint8Array }> = [];
@@ -536,11 +544,15 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const d = bridgeUrl ? bridgeDialer(bridgeUrl) : dialer();
       return JSON.parse(await s1Connect(d, host, port, bytes));
     }
-    case "pairViaHelper": {
-      const { bridgeUrl, helperHost, helperPort, devicePort, hostName, channel } = req.params;
-      const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
-      const d = channel ? portDialer(channel) : bridgeUrl ? bridgeDialer(bridgeUrl) : dialer();
-      return JSON.parse(await pairViaHelper(d, helperHost, helperPort, devicePort, hostName, onEvent));
+    case "pairViaRelay": {
+      // Its own connection, beside the page's: a pairing relay connects nowhere for us.
+      const { link, hostName } = req.params;
+      const relay = wispDialerOver(async () => portTransport(await requestRtcPort(link)), "the pairing relay (WebRTC)");
+      try {
+        return JSON.parse(await pairDirectWisp(relay, hostName));
+      } finally {
+        relay.cancel();
+      }
     }
     case "pairPrepare": {
       const { hostName, address, devicePort } = req.params;
@@ -592,6 +604,8 @@ async function handle(req: EngineRequest): Promise<unknown> {
     case "answerPrompt":
       answer(req.params.promptId, req.params.answer);
       return null;
+    case "encodeQr":
+      return encodeQr(req.params.text) ?? null;
     case "rtcPort": {
       const pending = rtcRequests.get(req.params.requestId);
       rtcRequests.delete(req.params.requestId);
@@ -605,6 +619,25 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const relay = currentWisp();
       if (!relay) return { sockets: false };
       return { sockets: await relay.hasSockets().catch(() => false) };
+    }
+    case "relayPeers": {
+      const relay = currentWisp();
+      if (!relay || !(await relay.hasInfo().catch(() => false))) return null;
+      return relay.peers();
+    }
+    case "relayStatus": {
+      const { link } = req.params;
+      if (link) {
+        const relay = wispDialerOver(async () => portTransport(await requestRtcPort(link)), "the relay (WebRTC)");
+        try {
+          return (await relay.hasInfo()) ? await relay.status() : null;
+        } finally {
+          relay.cancel();
+        }
+      }
+      const relay = currentWisp();
+      if (!relay || !(await relay.hasInfo().catch(() => false))) return null;
+      return relay.status();
     }
     case "inspectIpa":
       return JSON.parse(inspectIpa(req.params.bytes));

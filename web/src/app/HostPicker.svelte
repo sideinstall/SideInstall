@@ -1,6 +1,6 @@
 <script lang="ts">
   // A device's address: picked from the hosts the connection knows (the
-  // tailnet's nodes in Mode A, the relay's GET /api/peers in Wisp and dev
+  // tailnet's nodes in Mode A, the relay's PEERS (over its Wisp connection) in Wisp and dev
   // mode) or typed in. Picking never dials anything; testing the address
   // does that.
   import { engine } from "../engine-client";

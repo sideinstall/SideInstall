@@ -10,7 +10,10 @@
 // Wisp v2 when the server speaks it (its INFO comes first). Then this dialer
 // also takes the relay's socket extension (0xF0, WISPProxy's
 // docs/sockets.md): TCP listeners, unconnected UDP sockets and the host's
-// interfaces, each allowed or refused by the relay's rules.
+// interfaces, each allowed or refused by the relay's rules; and its
+// information extension (0xF1): the hosts it can reach (PEERS) and how it is
+// set up (STATUS). The page asks a relay nothing over HTTP, so a WebRTC
+// connection does all a WebSocket does.
 //
 // Wisp v1 has no "connected" packet, so a dial resolves on the first sign of
 // life: the stream's first CONTINUE or DATA. wispproxy (and v2 servers with
@@ -38,6 +41,8 @@ const REASON_VOLUNTARY = 0x02;
 const EXT_STREAM_OPEN_CONFIRM = 0x05;
 const EXT_SOCKETS = 0xf0;
 const SOCKETS_VERSION = 1;
+const EXT_INFO = 0xf1;
+const INFO_VERSION = 1;
 
 /** The socket extension's stream types and packets. */
 const STREAM_LISTEN = 0xf1;
@@ -46,6 +51,8 @@ const BOUND = 0xf1;
 const ACCEPT = 0xf2;
 const SOCKOPT = 0xf3;
 const INTERFACES = 0xf4;
+const PEERS = 0xf5;
+const STATUS = 0xf6;
 /** Stream IDs from here up are the server's (accepted connections). */
 const SERVER_IDS = 0x80000000;
 
@@ -225,6 +232,36 @@ export interface WispInterface {
   lan: boolean;
   /** "address/prefix". */
   addrs: string[];
+  /** This connection came in on this interface's address. */
+  arrived?: boolean;
+}
+
+/** A host the relay can reach (PEERS). */
+export interface WispPeer {
+  ip: string;
+  name: string;
+  os: string;
+  online: boolean;
+  /** With two sources: "tailnet" or "lan". */
+  via?: string;
+}
+
+/** PEERS: where the list came from, the hosts, and why it's empty if it failed. */
+export interface WispPeers {
+  source: string;
+  peers: WispPeer[];
+  error?: string;
+}
+
+/** STATUS: how the relay is set up ("pairing": it lets a page pair, nothing more). */
+export interface WispStatus {
+  name?: string;
+  version?: string;
+  profile?: "pairing" | "full" | string;
+  mode?: string;
+  lan?: boolean;
+  exit?: { kind: string; node?: string; online?: boolean };
+  [key: string]: unknown;
 }
 
 /** One transport to the Wisp server and the streams on it. */
@@ -236,6 +273,8 @@ class WispConnection {
   acksConnect: boolean | undefined = undefined;
   /** Wisp v2 with the socket extension on both sides. */
   sockets = false;
+  /** Wisp v2 with the information extension on both sides. */
+  info = false;
   closed = false;
 
   private transport: WispTransport;
@@ -245,7 +284,8 @@ class WispConnection {
   private settings: Settings;
   private failure: Error | undefined;
   private failReady: (err: Error) => void = () => {};
-  private interfaceWaiters: Array<{ resolve: (v: WispInterface[]) => void; reject: (e: Error) => void }> = [];
+  /** Requests on stream 0 waiting for their answer, by packet type, in order. */
+  private waiters = new Map<number, Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }>>();
 
   constructor(transport: WispTransport, label: string, settings: Settings) {
     this.transport = transport;
@@ -278,8 +318,8 @@ class WispConnection {
           this.bufferSize = view.getUint32(5, true);
           clearTimeout(openTimer);
           resolveReady();
-        } else if (type === INTERFACES) {
-          this.onInterfaces(payload);
+        } else if (type === INTERFACES || type === PEERS || type === STATUS) {
+          this.onAnswer(type, payload);
         } else if (type === CLOSE) {
           this.fail(dialError("transport", `the relay closed the connection: ${reasonText(payload[0] ?? 0)}`));
           transport.close();
@@ -331,6 +371,11 @@ class WispConnection {
       ours.push([EXT_SOCKETS, Uint8Array.of(SOCKETS_VERSION)]);
       this.sockets = true;
     }
+    const infoExt = offered.get(EXT_INFO);
+    if (infoExt && infoExt.length >= 1 && infoExt[0] >= INFO_VERSION) {
+      ours.push([EXT_INFO, Uint8Array.of(INFO_VERSION)]);
+      this.info = true;
+    }
     const size = ours.reduce((n, [, d]) => n + 5 + d.length, 2);
     const info = new Uint8Array(size);
     info[0] = 2;
@@ -349,15 +394,31 @@ class WispConnection {
     }
   }
 
-  private onInterfaces(payload: Uint8Array) {
-    const waiter = this.interfaceWaiters.shift();
+  /** A JSON answer on stream 0 to the oldest request of its type. */
+  private onAnswer(type: number, payload: Uint8Array) {
+    const waiter = this.waiters.get(type)?.shift();
     if (!waiter) return;
     try {
-      const list = JSON.parse(new TextDecoder().decode(payload)) as WispInterface[];
-      waiter.resolve(Array.isArray(list) ? list : []);
+      waiter.resolve(JSON.parse(new TextDecoder().decode(payload)));
     } catch (e) {
-      waiter.reject(dialError("transport", `the relay's interface list isn't JSON: ${String(e)}`));
+      waiter.reject(dialError("transport", `the relay's answer isn't JSON: ${String(e)}`));
     }
+  }
+
+  /** Sends an empty request of `type` on stream 0 and waits for its JSON answer. */
+  private ask(type: number): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const queue = this.waiters.get(type) ?? [];
+      this.waiters.set(type, queue);
+      const waiter = { resolve, reject };
+      queue.push(waiter);
+      try {
+        this.send(packet(type, 0, new Uint8Array(0)));
+      } catch (e) {
+        queue.splice(queue.indexOf(waiter), 1);
+        reject(e);
+      }
+    });
   }
 
   /** Ends the transport and every stream on it with `err` (the user's Cancel). */
@@ -374,7 +435,7 @@ class WispConnection {
     const streams = [...this.streams.values()];
     this.streams.clear();
     for (const s of streams) s.onTransportFailure(err);
-    for (const w of this.interfaceWaiters.splice(0)) w.reject(err);
+    for (const queue of this.waiters.values()) for (const w of queue.splice(0)) w.reject(err);
   }
 
   get grace(): number {
@@ -450,22 +511,30 @@ class WispConnection {
     return socket.bound;
   }
 
-  interfaces(): Promise<WispInterface[]> {
-    try {
-      this.check();
-      this.requireSockets("Listing the relay's interfaces");
-    } catch (e) {
-      return Promise.reject(e);
+  async interfaces(): Promise<WispInterface[]> {
+    this.check();
+    this.requireSockets("Listing the relay's interfaces");
+    const list = await this.ask(INTERFACES);
+    return Array.isArray(list) ? (list as WispInterface[]) : [];
+  }
+
+  private requireInfo(what: string): void {
+    if (!this.info) {
+      throw dialError("unsupported", `${what} needs a relay with the information extension (WISPProxy 0.2 or later); ${this.label} doesn't offer it`);
     }
-    return new Promise((resolve, reject) => {
-      this.interfaceWaiters.push({ resolve, reject });
-      try {
-        this.send(packet(INTERFACES, 0, new Uint8Array(0)));
-      } catch (e) {
-        this.interfaceWaiters.pop();
-        reject(e);
-      }
-    });
+  }
+
+  async peers(): Promise<WispPeers> {
+    this.check();
+    this.requireInfo("The relay's host list");
+    const p = (await this.ask(PEERS)) as Partial<WispPeers> | null;
+    return { source: p?.source ?? "none", peers: Array.isArray(p?.peers) ? p.peers : [], error: p?.error };
+  }
+
+  async status(): Promise<WispStatus> {
+    this.check();
+    this.requireInfo("The relay's status");
+    return ((await this.ask(STATUS)) ?? {}) as WispStatus;
   }
 
   /** A connection the server accepted on a listener: an open stream with the server's ID. */
@@ -957,6 +1026,12 @@ export interface WispDialer extends JsDialer {
   udp(host: string, port: number): Promise<WispUdpSocket>;
   /** The relay host's interfaces. */
   interfaces(): Promise<WispInterface[]>;
+  /** Whether the relay offers the information extension (connects first). */
+  hasInfo(): Promise<boolean>;
+  /** The hosts the relay can reach (information extension). */
+  peers(): Promise<WispPeers>;
+  /** How the relay is set up (information extension). */
+  status(): Promise<WispStatus>;
 }
 
 /** Through a Wisp server at `url` (ws:// or wss://, e.g. "wss://relay.example.ts.net/wisp/"). */
@@ -1026,6 +1101,15 @@ export function wispDialerOver(
     },
     async interfaces() {
       return (await connection()).interfaces();
+    },
+    async hasInfo() {
+      return (await connection()).info;
+    },
+    async peers() {
+      return (await connection()).peers();
+    },
+    async status() {
+      return (await connection()).status();
     },
   };
 }

@@ -64,9 +64,8 @@ sh scripts/publish-site.sh ../sideinstall.github.io
 | Repo | 內容 |
 |---|---|
 | [sideinstall/SideInstall](https://github.com/sideinstall/SideInstall) | 這個 repo：網頁、engine、工具、文件 |
-| [sideinstall/sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) | 建置好的網站，https://sideinstall.github.io （`scripts/publish-site.sh` 產生），也放配對小幫手的安裝腳本 `helper.sh` 和 Swift 版的副本 |
-| [sideinstall/PairingHelper](https://github.com/sideinstall/PairingHelper) | 配對用的區網小幫手：Rust 版和 Swift 版的原始碼，執行檔放在它的 Releases |
-| [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy) | Wisp relay（模式 B）：放在 iPhone 連得到、又能上網的網路上 |
+| [sideinstall/sideinstall.github.io](https://github.com/sideinstall/sideinstall.github.io) | 建置好的網站，https://sideinstall.github.io （`scripts/publish-site.sh` 產生），也放配對用 relay 的安裝腳本 `relay.sh` 和 iPad 的 Swift relay `wisp-relay.swift` 的副本 |
+| [sideinstall/WISPProxy](https://github.com/sideinstall/WISPProxy) | Wisp relay（模式 B）：放在 iPhone 連得到、又能上網的網路上；`--pairing` 是只給配對用的模式（取代以前的配對小幫手），`swift/wisp-relay.swift` 是 iPad 版 |
 | [sideinstall/AnisetteEngine](https://github.com/sideinstall/AnisetteEngine) | 在網頁裡算 anisette 的選用模組（GPLv2，暫停中） |
 
 ## 授權

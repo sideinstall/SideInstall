@@ -79,6 +79,9 @@ class Engine {
   private progressListeners = new Map<string, (event: ProgressEvent) => void>();
   private tailscaleListeners = new Set<(event: TailscaleEvent) => void>();
   private netListeners = new Set<(event: NetEvent) => void>();
+  /** WebRTC answers waiting for a relay to take them, by request. */
+  private answers = new Map<number, string>();
+  private answerListeners = new Set<(answers: string[]) => void>();
   private promptHandler: PromptHandler | null = null;
 
   constructor() {
@@ -128,7 +131,7 @@ class Engine {
         case "rtcOpen":
           // Only this thread has RTCPeerConnection: open the relay's data
           // channel here and hand the Worker its port.
-          void openRelayChannel(msg.link).then(
+          void openRelayChannel(msg.link, (text) => this.setAnswer(msg.requestId, text)).then(
             (port) => this.call("rtcPort", { requestId: msg.requestId, port }, [port]),
             (e) => this.call("rtcPort", { requestId: msg.requestId, error: e instanceof Error ? e.message : String(e) }),
           );
@@ -239,6 +242,24 @@ class Engine {
   onTailscale(fn: (event: TailscaleEvent) => void): () => void {
     this.tailscaleListeners.add(fn);
     return () => this.tailscaleListeners.delete(fn);
+  }
+
+  private setAnswer(requestId: number, text: string | null) {
+    if (text) this.answers.set(requestId, text);
+    else this.answers.delete(requestId);
+    const list = [...this.answers.values()];
+    for (const fn of this.answerListeners) fn(list);
+  }
+
+  /**
+   * Answers waiting for a relay that let nothing in: the page shows them
+   * (app/RtcAnswerBanner.svelte) for the user to type into the relay or
+   * scan with it. Called now, and on every change.
+   */
+  onRtcAnswers(fn: (answers: string[]) => void): () => void {
+    this.answerListeners.add(fn);
+    fn([...this.answers.values()]);
+    return () => this.answerListeners.delete(fn);
   }
 
   onNet(fn: (event: NetEvent) => void): () => void {

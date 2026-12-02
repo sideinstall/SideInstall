@@ -24,13 +24,13 @@
   // pairing, so Import Pair is the one to show.
   const ios = thisIos();
   const oldIos = ios !== null && ios < WIRELESS_PAIRING_IOS;
-  // "?pair": the pairing helper's QR code opens pairing directly.
+  // "?pair": a pairing relay's QR code opens pairing directly.
   const opened = /[?&]pair\b/.test(location.hash);
   let adding = $state<"pair" | "import">(opened || !oldIos ? "pair" : "import");
   // The add card is open: by default only when there's no iPhone yet.
   let addOpen = $state(opened || /[?&]add\b/.test(location.hash));
-  // A QR code scanned while this page is already open (the helper restarted,
-  // with a new offer) only changes the hash: start pairing over with it.
+  // A QR code scanned while this page is already open (the relay restarted,
+  // with a new link) only changes the hash: start pairing over with it.
   let pairRun = $state(0);
   $effect(() => {
     const onHash = () => {

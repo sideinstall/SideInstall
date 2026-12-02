@@ -3,7 +3,7 @@ import { wispDialerOver, type WispTransport } from "./wisp-dialer";
 
 // A relay in memory: it sees each packet the dialer sends, and pushes
 // packets back through the same transport.
-function relay(opts: { v2: boolean; sockets: boolean }) {
+function relay(opts: { v2: boolean; sockets: boolean; info?: boolean }) {
   const sent: Array<{ type: number; id: number; payload: Uint8Array }> = [];
   let transport: WispTransport | undefined;
   const waiters: Array<() => void> = [];
@@ -54,6 +54,7 @@ function relay(opts: { v2: boolean; sockets: boolean }) {
       if (!opts.v2) return push(0x03, 0, u32(128));
       const exts = [cat(Uint8Array.of(0x05), u32(0))];
       if (opts.sockets) exts.push(cat(Uint8Array.of(0xf0), u32(1), Uint8Array.of(1)));
+      if (opts.info) exts.push(cat(Uint8Array.of(0xf1), u32(1), Uint8Array.of(1)));
       push(0x05, 0, cat(Uint8Array.of(2, 0), ...exts));
     }, 0);
     return transport;
@@ -170,5 +171,28 @@ describe("wisp dialer: socket extension", () => {
     const connect = await r.expectSent((p) => p.type === 0x01);
     r.push(0x04, connect.id, Uint8Array.of(0x48));
     await expect(pending).rejects.toMatchObject({ code: "blocked" });
+  });
+
+  it("asks the relay for its hosts and status over the connection", async () => {
+    const r = relay({ v2: true, sockets: true, info: true });
+    const d = wispDialerOver(r.open, "test");
+    expect(await d.hasInfo()).toBe(true);
+    const info = r.sent.find((p) => p.type === 0x05)!;
+    expect([...info.payload.subarray(-6)]).toEqual([0xf1, 1, 0, 0, 0, 1]);
+
+    const peers = d.peers();
+    const status = d.status();
+    await r.expectSent((p) => p.type === 0xf5 && p.id === 0);
+    await r.expectSent((p) => p.type === 0xf6 && p.id === 0);
+    r.push(0xf5, 0, r.text(JSON.stringify({ source: "mdns", peers: [{ ip: "192.0.2.23", name: "iPhone", os: "iOS", online: true }] })));
+    r.push(0xf6, 0, r.text(JSON.stringify({ name: "wispproxy", version: "0.2.0", profile: "pairing" })));
+    expect((await peers).peers[0].ip).toBe("192.0.2.23");
+    expect((await status).profile).toBe("pairing");
+  });
+
+  it("refuses hosts and status without the information extension", async () => {
+    const d = wispDialerOver(relay({ v2: true, sockets: true }).open, "test");
+    expect(await d.hasInfo()).toBe(false);
+    await expect(d.peers()).rejects.toMatchObject({ code: "unsupported" });
   });
 });

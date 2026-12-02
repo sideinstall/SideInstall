@@ -1,4 +1,4 @@
-// Wireless Pair › Manual Relay: the helper's two jobs done by hand on
+// Wireless Pair › Manual Relay: the two jobs on the iPhone's network done by hand on
 // another device (an iPhone with apps that can do it, say): send the page's
 // mDNS announcement over and over, and join the page's connection to the
 // iPhone's with socat. What the page shows for that.

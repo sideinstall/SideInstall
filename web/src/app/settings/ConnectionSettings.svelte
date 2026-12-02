@@ -2,7 +2,7 @@
   // Settings › Connection: how the page reaches the iPhone and Apple.
   // Mode A: tailscale-web; Mode B: a Wisp relay; dev: the local relay.
   import { engine, errorText } from "../../engine-client";
-  import type { TailscaleStatus } from "../../engine-client/protocol";
+  import type { RelayStatus, TailscaleStatus } from "../../engine-client/protocol";
   import { t, type I18nKey } from "../../lib/i18n";
   import { app, saveState } from "../../state/app-state.svelte";
   import type { ConnectionMode } from "../../state/types";
@@ -44,6 +44,24 @@
     await saveState();
     await applyConnection();
   }
+
+  // What the Wisp relay says about itself (its STATUS, over the connection).
+  let relayStatus = $state<RelayStatus | null>(null);
+  $effect(() => {
+    const url = c?.mode === "wisp" ? c.wispUrl : c?.mode === "dev" ? c.devUrl : "";
+    relayStatus = null;
+    if (!url || parseRelayLink(url)?.pairing) return;
+    let live = true;
+    void engine
+      .call("relayStatus", {})
+      .then((st) => {
+        if (live) relayStatus = st;
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  });
 
   // Opened from a relay's QR code (WISPProxy --rtc): its link becomes the
   // Wisp relay. The link holds the relay's password, so it leaves the
@@ -178,7 +196,11 @@
         <span>{t("conn.wispUrl")}</span>
         <input type="url" bind:value={c.wispUrl} placeholder="wss://relay.example.ts.net/wisp/" onchange={changed} />
         <small class="muted">{t("conn.wispHint")}</small>
-        {#if parseRelayLink(c.wispUrl)}<small class="muted">{t("conn.wispRtc")}</small>{/if}
+        {#if parseRelayLink(c.wispUrl)?.pairing}
+          <p class="warn">{t("conn.wispPairingOnly")}</p>
+        {:else if parseRelayLink(c.wispUrl)}
+          <small class="muted">{t("conn.wispRtc")}</small>
+        {/if}
       </label>
     {:else}
       <label>
@@ -186,6 +208,13 @@
         <input type="url" bind:value={c.devUrl} placeholder={`ws://${location.hostname}:8790/wisp/`} onchange={changed} />
         <small class="muted">{t("conn.devHint")}</small>
       </label>
+    {/if}
+    {#if (c.mode === "wisp" || c.mode === "dev") && relayStatus}
+      <small class="muted">{t("conn.relayStatus", { name: relayStatus.name ?? "relay", version: relayStatus.version ?? "?" })}</small>
+      {#if relayStatus.profile === "pairing"}<p class="warn">{t("conn.wispPairingOnly")}</p>{/if}
+      {#if relayStatus.exit?.kind === "tailscale" && relayStatus.exit.online === false}
+        <p class="warn">{t("conn.relayExitOffline", { node: relayStatus.exit.node ?? "?" })}</p>
+      {/if}
     {/if}
     {#if failure}<p class="bad">{failure}</p>{/if}
   </section>

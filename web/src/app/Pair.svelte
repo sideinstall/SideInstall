@@ -5,20 +5,20 @@
   // can neither send that mDNS nor accept the connection, so something on
   // that network does those two things; the engine does the pairing itself.
   // Three ways:
-  // - Relay Helper: https://github.com/sideinstall/PairingHelper on a
-  //   computer there. Its QR code (scanned here, or by the Camera app) holds a
-  //   link with its WebRTC offer: the page connects straight over the LAN.
-  //   Its address typed in instead goes over the page's connection.
+  // - Another Relay: a Wisp relay on that network just for pairing
+  //   (WISPProxy --pairing, or the Swift relay). Its QR code (scanned here,
+  //   or by the Camera app) holds its WebRTC link: the page opens a second
+  //   Wisp connection to it, beside its own, and pairs as Direct does.
   // - Manual Relay: the user's own setup (an iPhone app that sends UDP, and
   //   socat): the page shows the announcement and the socat line.
-  // - Direct: the page's connection listens and sends the announcement
-  //   itself (needs one that can: worker's pairDirect).
+  // - Direct: the page's own connection listens and sends the announcement
+  //   (a Wisp relay with the socket extension, or Tailscale: worker's
+  //   pairDirect).
   import { untrack } from "svelte";
   import { engine, EngineCallError } from "../engine-client";
   import type { PairResult, PairingEvent, PreparedPairing } from "../engine-client/protocol";
-  import { parseHelperInput, pickHelper, type HelperTarget } from "../lib/helper-link";
-  import { openHelperChannel } from "../lib/helper-rtc";
-  import { formatHostPort, parseHostPort, type HostPort } from "../lib/host-port";
+  import { formatHostPort, parseHostPort } from "../lib/host-port";
+  import { parseRelayLink } from "../lib/relay-rtc";
   import { t, type I18nKey } from "../lib/i18n";
   import {
     base64ToBytes,
@@ -42,16 +42,12 @@
   let { onPaired }: { onPaired?: () => void } = $props();
 
   const HOST_NAME = "Sideinstall Web";
-  /** The helpers' page-side port; "ip:port" picks another. */
-  const HELPER_PORT = 50891;
-  /** Where the iPhone connects to the Rust helper. */
-  const DEVICE_PORT = 50890;
 
-  type Method = "helper" | "manual" | "direct";
+  type Method = "relay" | "manual" | "direct";
   type HelperOs = "windows" | "unix" | "swift";
   type Stage = "idle" | "connecting" | "advertising" | "device" | "code" | "paired" | "failed";
 
-  // Only non-secret fields are remembered; the link (it has the helper's
+  // Only non-secret fields are remembered; the link (it has the relay's
   // ICE password) stays in this tab.
   interface Saved {
     method?: Method;
@@ -60,14 +56,12 @@
     relayHost?: string;
     relayPort?: string;
     announceHost?: string;
-    /** Older versions: the helper's address. */
-    helperHost?: string;
   }
   const saved = JSON.parse(localStorage.getItem("siw.pair") ?? "{}") as Saved;
   const LINK_KEY = "siw.pair.link";
 
-  // Opened from the helper's QR code by the Camera app: the link is the page's own address.
-  const openedFromLink = /[?&]helper=/.test(location.hash) ? location.href : null;
+  // Opened from a pairing relay's QR code by the Camera app: the link is the page's own address.
+  const openedFromLink = parseRelayLink(location.hash) ? location.href : null;
   if (openedFromLink) {
     sessionStorage.setItem(LINK_KEY, openedFromLink);
     // Not again on reload: from then on the field keeps what's in it.
@@ -75,9 +69,11 @@
   }
 
   const guessOs: HelperOs = /Windows/.test(navigator.userAgent) ? "windows" : "unix";
-  let method = $state<Method>(openedFromLink ? "helper" : (saved.method ?? "helper"));
+  // "helper": the retired pairing helper's place.
+  const savedMethod = (saved.method as string) === "helper" ? "relay" : saved.method;
+  let method = $state<Method>(openedFromLink ? "relay" : (savedMethod ?? "relay"));
   let os = $state<HelperOs>(saved.os ?? guessOs);
-  let linkText = $state(sessionStorage.getItem(LINK_KEY) ?? saved.helperHost ?? "");
+  let linkText = $state(sessionStorage.getItem(LINK_KEY) ?? "");
   let scanning = $state(false);
   let relayHost = $state(saved.relayHost ?? "");
   let relayPort = $state(saved.relayPort ?? String(RELAY_PAGE_PORT));
@@ -86,7 +82,7 @@
   /** The address to keep for the device after pairing (e.g. its tailnet 100.x); empty = the Wi-Fi IP seen while pairing. */
   let deviceHost = $state(saved.deviceHost ?? "");
 
-  /** How the page reaches the helper, for the status line ("Tailscale exit node iphone171"). */
+  /** How the page reaches the relay, for the status line ("Tailscale exit node iphone171"). */
   let route = $state("");
   let startedAt = $state(0);
   let now = $state(Date.now());
@@ -102,18 +98,14 @@
   let startButton = $state<HTMLButtonElement>();
   let board: PipBoard | undefined;
 
-  // The helper's installer and Swift version are on this site (scripts/publish-site.sh).
-  const HELPERS = SITE_URL.replace(/\/$/, "");
-  const unixCommand = `curl -fsSL ${HELPERS}/helper.sh | sh`;
-  const macSwiftCommand = `curl -fsSLO ${HELPERS}/pair-helper.swift && swift pair-helper.swift`;
-  // Binaries are PairingHelper's release assets; helper.sh downloads them.
-  const WINDOWS_HELPER = "https://github.com/sideinstall/PairingHelper/releases/latest/download/pair-helper-windows-x86_64.exe";
+  // The pairing relay's installer and Swift version are on this site
+  // (scripts/publish-site.sh); binaries are WISPProxy's release assets.
+  const SITE = SITE_URL.replace(/\/$/, "");
+  const unixCommand = `curl -fsSL ${SITE}/relay.sh | sh`;
+  const WINDOWS_RELAY = "https://github.com/sideinstall/WISPProxy/releases/latest/download/wispproxy-lite-windows-x86_64.exe";
 
-  const target = $derived<HelperTarget | null>(parseHelperInput(linkText, HELPER_PORT));
-  /** The helper's address when the link has no WebRTC offer, or one was typed. */
-  const tcpHelper = $derived<HostPort | null>(
-    !target ? null : target.kind === "address" ? target.address : target.offer ? null : pickHelper(target.candidates, app.state?.connection.mode, []),
-  );
+  /** The pairing relay's link (its QR code), parsed. */
+  const relayLink = $derived(parseRelayLink(linkText));
   const relay = $derived(parseHostPort(relayHost, Number(relayPort) || RELAY_PAGE_PORT));
   const relayPortOk = $derived(/^\d{1,5}$/.test(relayPort.trim()) && Number(relayPort) >= 1 && Number(relayPort) <= 65535);
   /** Where the iPhone connects in Manual Relay: the relay's LAN address. */
@@ -145,15 +137,15 @@
       clearTimeout(timer);
     };
   });
-  /** The helpers (and a relay that pairs) say which IP the iPhone connected from. */
-  const seesDeviceIp = $derived(method === "helper" || (method === "direct" && relaySockets));
+  /** Through a Wisp relay, the listener sees which IP the iPhone connected from. */
+  const seesDeviceIp = $derived(method === "relay" || (method === "direct" && relaySockets));
   const directReady = $derived(
     connectionReady() && (app.state?.connection.mode === "tailscale" || relaySockets),
   );
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
   const canStart = $derived.by(() => {
     if (running) return false;
-    if (method === "helper") return !!target && (target.kind === "link" && target.offer ? true : !!tcpHelper && connectionReady());
+    if (method === "relay") return !!relayLink;
     if (method === "manual") return !!prepared && !!relay && relayPortOk && connectionReady();
     return directReady;
   });
@@ -172,10 +164,10 @@
   let swiftSource = $state<string | null>(null);
   let swiftFailed = $state(false);
   $effect(() => {
-    if (method !== "helper" || os !== "swift" || swiftSource !== null) return;
+    if (method !== "relay" || os !== "swift" || swiftSource !== null) return;
     untrack(() => {
       swiftFailed = false;
-      fetch(`${HELPERS}/pair-helper.swift`)
+      fetch(`${SITE}/wisp-relay.swift`)
         .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
         .then((text) => (swiftSource = text))
         .catch(() => (swiftFailed = true));
@@ -228,20 +220,6 @@
     queueMicrotask(() => startButton?.scrollIntoView({ block: "center", behavior: "smooth" }));
   }
 
-  // Over Tailscale, an address a subnet route covers beats the IPv6 guess
-  // for a link without an offer (once, and not over something typed meanwhile).
-  let refined = false;
-  let routedHelper = $state<HostPort | null>(null);
-  $effect(() => {
-    const tgt = target;
-    if (refined || !tgt || tgt.kind !== "link" || tgt.offer || app.state?.connection.mode !== "tailscale") return;
-    refined = true;
-    engine
-      .call("tailscaleStatus", {})
-      .then((st) => (routedHelper = pickHelper(tgt.candidates, "tailscale", st?.subnetRoutes ?? [])))
-      .catch(() => {});
-  });
-
   // ---------------------------------------------------------------- pairing
 
   // A ticking clock while connecting, so a slow dial doesn't look like nothing.
@@ -256,15 +234,13 @@
   function targetLabel(): string {
     if (method === "manual") return relay ? formatHostPort(relay, -1) : relayHost.trim();
     if (method === "direct") return relaySockets ? t("pair.direct.relayLabel") : t("pair.direct.label");
-    if (target?.kind === "link" && target.offer) return formatHostPort(target.candidates[0], HELPER_PORT);
-    const h = routedHelper ?? tcpHelper;
-    return h ? formatHostPort(h, HELPER_PORT) : linkText.trim();
+    return relayLink ? formatHostPort(relayLink.candidates[0], -1) : linkText.trim();
   }
 
   async function describeRoute(): Promise<string> {
-    if (method === "helper" && target?.kind === "link" && target.offer) return t("pair.route.webrtc");
+    if (method === "relay") return t("pair.route.webrtc");
     if (method === "direct") return relaySockets ? t("pair.route.relayLan") : t("pair.route.direct");
-    const host = method === "manual" ? relay?.host : (routedHelper ?? tcpHelper)?.host;
+    const host = relay?.host;
     const mode = app.state?.connection.mode;
     if (mode === "tailscale") {
       // A subnet router is what reaches a LAN address; an exit node only
@@ -334,24 +310,7 @@
   async function pairOnce(): Promise<PairResult> {
     if (method === "direct") return engine.call("pairDirect", { hostName: HOST_NAME });
     if (method === "manual") return engine.call("pairRaw", { identity: prepared!.identity, host: relay!.host, port: relay!.port });
-    if (target?.kind === "link" && target.offer) {
-      // Over WebRTC the page connects first and hands the channel to the engine.
-      const channel = await openHelperChannel(target.offer, target.candidates);
-      const first = target.candidates[0];
-      return engine.call(
-        "pairViaHelper",
-        { bridgeUrl: "", helperHost: first.host, helperPort: first.port, devicePort: DEVICE_PORT, hostName: HOST_NAME, channel },
-        [channel],
-      );
-    }
-    const h = (routedHelper ?? tcpHelper)!;
-    return engine.call("pairViaHelper", {
-      bridgeUrl: "",
-      helperHost: h.host,
-      helperPort: h.port,
-      devicePort: DEVICE_PORT,
-      hostName: HOST_NAME,
-    });
+    return engine.call("pairViaRelay", { link: linkText.trim(), hostName: HOST_NAME });
   }
 
   async function run() {
@@ -380,10 +339,9 @@
 
   function describe(err: EngineCallError): string {
     const known = [
-      "refused", "blocked", "timeout", "unreachable", "not_helper", "connection_lost",
+      "refused", "blocked", "timeout", "unreachable", "connection_lost",
       "wrong_code", "rejected", "not_ip", "unsupported", "mdns_failed", "bad_identity",
     ];
-    if (err.code === "helper_error") return t("pair.err.helper_error", { message: err.message });
     if (err.code === "rtc_failed") return t("pair.err.rtc_failed", { message: err.message });
     if (err.code && known.includes(err.code)) return t(`pair.err.${err.code}` as I18nKey, { message: err.message });
     return t("pair.err.other", { step: err.step ?? "?", message: err.message });
@@ -443,7 +401,7 @@
     <h2>{t("pair.how")}</h2>
     <fieldset class="segmented">
       <legend class="visually-hidden">{t("pair.how")}</legend>
-      {#each [["helper", "pair.method.helper"], ["manual", "pair.method.manual"], ["direct", "pair.method.direct"]] as [value, key] (value)}
+      {#each [["relay", "pair.method.relay"], ["manual", "pair.method.manual"], ["direct", "pair.method.direct"]] as [value, key] (value)}
         <label>
           <input type="radio" name="pair-method" {value} bind:group={method} disabled={running} />
           <span>{t(key as I18nKey)}</span>
@@ -451,11 +409,11 @@
       {/each}
     </fieldset>
 
-    {#if method === "helper"}
-      <p class="muted">{t("pair.helper.intro")}</p>
+    {#if method === "relay"}
+      <p class="muted">{t("pair.relay.intro")}</p>
       <fieldset class="segmented">
         <legend class="visually-hidden">{t("pair.helper.os")}</legend>
-        {#each [["windows", "Windows"], ["unix", "Linux / macOS"], ["swift", "Swift"]] as [value, label] (value)}
+        {#each [["windows", "Windows"], ["unix", "Linux / macOS"], ["swift", "iPad"]] as [value, label] (value)}
           <label>
             <input type="radio" name="helper-os" {value} bind:group={os} />
             <span>{label}</span>
@@ -465,7 +423,7 @@
 
       {#if os === "windows"}
         <div class="actions">
-          <a class="button" href={WINDOWS_HELPER}>{t("pair.helper.download")}</a>
+          <a class="button" href={WINDOWS_RELAY}>{t("pair.helper.download")}</a>
         </div>
         <small class="muted">{t("pair.windowsHint")}</small>
       {:else if os === "unix"}
@@ -479,20 +437,18 @@
       {:else}
         <p class="muted">{t("pair.swift.intro")}</p>
         <div class="copyable">
-          <textarea class="mono code-box" readonly aria-label="pair-helper.swift" value={swiftSource ?? (swiftFailed ? "" : t("pair.swift.loading"))}></textarea>
+          <textarea class="mono code-box" readonly aria-label="wisp-relay.swift" value={swiftSource ?? (swiftFailed ? "" : t("pair.swift.loading"))}></textarea>
           <div class="actions">
             <button class="button secondary small" type="button" disabled={!swiftSource} onclick={(e) => copy(swiftSource ?? "", "swift", e)}>
               {copied === "swift" ? t("pair.copied") : t("pair.swift.copy")}
             </button>
-            <a class="button secondary small" href={`${HELPERS}/pair-helper.swift`} target="_blank" rel="noopener">pair-helper.swift</a>
+            <a class="button secondary small" href={`${SITE}/wisp-relay.swift`} target="_blank" rel="noopener">wisp-relay.swift</a>
           </div>
         </div>
         {#if swiftFailed}<p class="warn">{t("pair.swift.failed")}</p>{/if}
-        <small class="muted">{t("pair.swift.mac")}</small>
-        <code class="mono capture">{macSwiftCommand}</code>
       {/if}
       <small class="muted">
-        <a href="https://github.com/sideinstall/PairingHelper" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
+        <a href="https://github.com/sideinstall/WISPProxy" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
       </small>
 
       <label>
@@ -502,7 +458,7 @@
             type="text"
             class="mono"
             bind:value={linkText}
-            placeholder="https://…/#/devices?pair&helper=…&rtc=…"
+            placeholder="https://…/#/devices?pair&relay=…&rtc=…"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
@@ -517,13 +473,11 @@
         </div>
         <small class="muted">{t("pair.link.hint")}</small>
       </label>
-      {#if linkText.trim() && !target}
+      {#if linkText.trim() && !relayLink}
         <p class="warn">{t("pair.link.bad")}</p>
-      {:else if target?.kind === "link" && target.offer}
-        <p class="ok small">{t("pair.link.rtc", { hosts: target.candidates.map((c) => formatHostPort(c, HELPER_PORT)).join(" · ") })}</p>
-      {:else if target}
-        <p class="muted small">{t("pair.link.tcp", { host: targetLabel() })}</p>
-        {#if !connectionReady()}<p class="warn">{t("pair.needConnection")}</p>{/if}
+      {:else if relayLink}
+        <p class="ok small">{t("pair.link.rtc", { hosts: relayLink.candidates.map((c) => formatHostPort(c, -1)).join(" · ") })}</p>
+        {#if !relayLink.pairing}<p class="muted small">{t("pair.link.fullRelay")}</p>{/if}
       {/if}
     {:else if method === "manual"}
       <p class="muted">{t("pair.manual.intro")}</p>
@@ -635,13 +589,8 @@
     {/if}
     {#if failure}
       <p class="bad" aria-live="polite">{failure}</p>
-      {#if failedWhile === "connecting" && method === "helper" && target?.kind === "link" && target.offer}
+      {#if failedWhile === "connecting" && method === "relay"}
         <p class="muted">{t("pair.hint.direct")}</p>
-      {:else if failedWhile === "connecting" && method === "helper"}
-        {@const h = routedHelper ?? tcpHelper}
-        <p class="muted">{t("pair.hint.reach", { host: h?.host ?? "?", route: route || "…" })}</p>
-        <p class="muted">{t("pair.hint.capture", { port: h?.port ?? HELPER_PORT })}</p>
-        <code class="mono capture">sudo tcpdump -ni any 'tcp port {h?.port ?? HELPER_PORT} or udp port 5353'</code>
       {:else if method === "manual" && (failedWhile === "connecting" || failedWhile === "advertising")}
         <p class="muted">{t("pair.hint.manual")}</p>
       {/if}
@@ -675,7 +624,7 @@
 {#if scanning}
   <QrScanner
     title={t("pair.link.scanTitle")}
-    accept={(text) => parseHelperInput(text, HELPER_PORT)?.kind === "link"}
+    accept={(text) => parseRelayLink(text) !== null}
     onResult={onScanned}
     onClose={() => (scanning = false)}
   />
@@ -792,15 +741,6 @@
   .mono {
     font-family: ui-monospace, "SF Mono", Menlo, monospace;
     font-size: 0.85rem;
-  }
-
-  .capture {
-    display: block;
-    padding: 8px 10px;
-    border-radius: 8px;
-    background: var(--bg);
-    overflow-wrap: anywhere;
-    user-select: all;
   }
 
   small,

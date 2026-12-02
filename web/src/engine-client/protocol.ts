@@ -37,22 +37,11 @@ export type EngineRequest = { id: number } & (
   | { method: "inspectPairingFile"; params: { bytes: Uint8Array } }
   | { method: "generateTestPairingFile"; params: Record<string, never> }
   | { method: "s1Connect"; params: { bridgeUrl: string; host: string; port: number; bytes: Uint8Array } }
-  | {
-      method: "pairViaHelper";
-      /**
-       * bridgeUrl empty: use the configured connection. `channel`: the page's
-       * WebRTC channel to the helper (lib/helper-rtc.ts), transferred; then
-       * no connection is needed.
-       */
-      params: {
-        bridgeUrl: string;
-        helperHost: string;
-        helperPort: number;
-        devicePort: number;
-        hostName: string;
-        channel?: MessagePort;
-      };
-    }
+  /**
+   * Another Relay: pairs through a relay given by its WebRTC link (a pairing
+   * relay's QR code), on a connection of its own beside the page's.
+   */
+  | { method: "pairViaRelay"; params: { link: string; hostName: string } }
   /** Manual Relay: a new pairing identity and its mDNS packets, for `pairRaw`. */
   | { method: "pairPrepare"; params: { hostName: string; address: string; devicePort: number } }
   /** Manual Relay: pairs over the relay at host:port (socat), with the identity from `pairPrepare`. */
@@ -78,8 +67,14 @@ export type EngineRequest = { id: number } & (
   | { method: "answerPrompt"; params: { promptId: number; answer: SecondFactorAnswer } }
   /** The main thread's answer to an `rtcOpen` event: the channel's port (transferred), or why not. */
   | { method: "rtcPort"; params: { requestId: number; port?: MessagePort; error?: string } }
+  /** `text` as an SVG QR code, or null when it doesn't fit. */
+  | { method: "encodeQr"; params: { text: string } }
   /** What the configured Wisp relay can do beyond connecting out. */
   | { method: "relayCaps"; params: Record<string, never> }
+  /** The hosts the configured Wisp relay can reach (its PEERS); null without one. */
+  | { method: "relayPeers"; params: Record<string, never> }
+  /** How the configured Wisp relay, or the one at `link`, is set up (its STATUS). */
+  | { method: "relayStatus"; params: { link?: string } }
   | { method: "inspectIpa"; params: { bytes: Uint8Array } }
   /** What an IPA's entitlements ask for, and what this team could give it. */
   | { method: "entitlementOutlook"; params: { entitlements: (string | null)[]; freeAccount: boolean } }
@@ -113,7 +108,7 @@ export interface PreparedPairing {
   goodbye: string;
 }
 
-/** Progress of `pairViaHelper`, `pairRaw` and `pairDirect`, in order. */
+/** Progress of `pairViaRelay`, `pairRaw` and `pairDirect`, in order. */
 export type PairingEvent =
   | { stage: "advertising"; helper?: string; hostName: string }
   | { stage: "device_connected"; deviceIp: string }
@@ -439,8 +434,18 @@ export interface SubnetRoute {
 
 /**
  * A host the page can pick as a device's address: a tailnet node (from
- * tailscale-web) or a host a Wisp relay reports (GET /api/peers).
+ * tailscale-web) or a host a Wisp relay reports (its PEERS).
  */
+/** A Wisp relay's STATUS (no secrets). "pairing": it lets a page pair, nothing more. */
+export interface RelayStatus {
+  name?: string;
+  version?: string;
+  profile?: string;
+  mode?: string;
+  lan?: boolean;
+  exit?: { kind: string; node?: string; online?: boolean };
+}
+
 export interface NetworkPeer {
   /** IPv4: a Tailscale 100.x.y.z, or a LAN address from a relay. */
   ip: string;
@@ -474,7 +479,7 @@ export interface EngineResults {
   inspectPairingFile: PairingFileSummary;
   generateTestPairingFile: Uint8Array;
   s1Connect: S1Result;
-  pairViaHelper: PairResult;
+  pairViaRelay: PairResult;
   pairPrepare: PreparedPairing;
   pairRaw: PairResult;
   pairDirect: PairResult;
@@ -492,7 +497,10 @@ export interface EngineResults {
   appleRevokeCertificate: string;
   answerPrompt: null;
   rtcPort: null;
+  encodeQr: string | null;
   relayCaps: { sockets: boolean };
+  relayPeers: { source: string; peers: (NetworkPeer & { via?: string })[]; error?: string } | null;
+  relayStatus: RelayStatus | null;
   inspectIpa: IpaInfo;
   entitlementOutlook: EntitlementWish[];
   fetchBytes: Uint8Array;

@@ -2,29 +2,15 @@
 //!
 //! The iPhone (Settings › Privacy & Security › Developer Mode › "Pair with …")
 //! connects to a pairable host it found over mDNS. Safari can neither send
-//! that mDNS nor accept the connection, so a LAN helper
-//! (https://github.com/sideinstall/PairingHelper) does just those two things. The page dials
-//! the helper and hands it the announcement. When the iPhone connects, the
-//! helper splices that connection onto the page's. Everything else
-//! (identity, setup code, SRP pair-setup) runs here, through idevice's
-//! `PairableHost` responder.
-//!
-//! Helper link, on the page's TCP connection to the helper:
-//!
-//! ```text
-//! page → helper   "SIWH" | version u8 = 1 | interface IPv4 (4 bytes)
-//!                 | u16 BE length | announcement | u16 BE length | goodbye
-//! helper → page   "SIWA" | u8 length | helper version      advertising now
-//!                 "SIWD" | u8 length | iPhone IPv4 text    then raw bytes
-//!                 "SIWE" | u8 length | message             helper failed
-//! ```
-//!
-//! Without the helper (`pairPrepare`, `pairRaw`): the page makes the
-//! announcement, something else sends it (an iOS app the user set up, or the
-//! page's own connection), and the connection the page gets leads straight
-//! to the iPhone (socat, or a listener of the page's own).
+//! that mDNS nor accept the connection, so something on the iPhone's network
+//! does those two things: a Wisp relay's listen and UDP operations (the
+//! worker's pairDirect, through the page's relay or another one just for
+//! pairing), Tailscale's listener, or the user's own setup (socat and an
+//! app that sends UDP). The page makes the identity and the announcement
+//! (`pairPrepare`, `pairPackets`), the connection it gets leads straight to
+//! the iPhone, and everything else (setup code, SRP pair-setup) runs here,
+//! through idevice's `PairableHost` responder (`pairRaw`).
 
-use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -34,7 +20,7 @@ use idevice::remote_pairing::errors::RemotePairingError;
 use idevice::remote_pairing::{PairableHost, PairableHostInfo, RpPairingFile, RpPairingSocket};
 use serde_json::json;
 use siw_net::{Dialer, JsDialer};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use wasm_bindgen::prelude::*;
 
 use crate::mdns::{Announcement, TTL};
@@ -45,12 +31,10 @@ use tokio::time::timeout;
 #[cfg(target_arch = "wasm32")]
 use wasmtimer::tokio::timeout;
 
-pub const LINK_VERSION: u8 = 1;
 /// The model the iPhone shows for this host. A Mac identifier, as idevice and
 /// BariStore use: iOS treats the pairable host as a computer.
 pub const MODEL: &str = "Mac17,7";
 
-const HELPER_REPLY_SECS: u64 = 10;
 /// From advertising until the iPhone connects: the user walks to Settings.
 const WAIT_DEVICE_SECS: u64 = 10 * 60;
 /// From the connection until pairing ends: passcode, then the code.
@@ -75,61 +59,6 @@ pub fn unique_suffix() -> String {
 
 fn emit(on_event: &js_sys::Function, event: serde_json::Value) {
     let _ = on_event.call1(&JsValue::NULL, &JsValue::from_str(&event.to_string()));
-}
-
-/// The bytes the page sends right after connecting to the helper.
-pub fn hello(interface: Ipv4Addr, announce: &[u8], goodbye: &[u8]) -> Vec<u8> {
-    let mut out = b"SIWH".to_vec();
-    out.push(LINK_VERSION);
-    out.extend_from_slice(&interface.octets());
-    for packet in [announce, goodbye] {
-        out.extend_from_slice(&(packet.len() as u16).to_be_bytes());
-        out.extend_from_slice(packet);
-    }
-    out
-}
-
-#[derive(Debug)]
-pub enum LinkError {
-    NotHelper,
-    Helper(String),
-    Io(std::io::Error),
-}
-
-impl std::fmt::Display for LinkError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LinkError::NotHelper => f.write_str("this port doesn't answer like the Sideinstall Web helper"),
-            LinkError::Helper(m) => write!(f, "helper: {m}"),
-            LinkError::Io(e) => write!(f, "connection to the helper broke: {e}"),
-        }
-    }
-}
-
-/// Reads one helper frame: 4-byte tag, u8 length, text.
-pub async fn read_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Result<([u8; 4], String), LinkError> {
-    let mut tag = [0u8; 4];
-    stream.read_exact(&mut tag).await.map_err(LinkError::Io)?;
-    if !matches!(&tag, b"SIWA" | b"SIWD" | b"SIWE") {
-        return Err(LinkError::NotHelper);
-    }
-    let len = stream.read_u8().await.map_err(LinkError::Io)? as usize;
-    let mut text = vec![0u8; len];
-    stream.read_exact(&mut text).await.map_err(LinkError::Io)?;
-    let text = String::from_utf8_lossy(&text).into_owned();
-    if &tag == b"SIWE" {
-        return Err(LinkError::Helper(text));
-    }
-    Ok((tag, text))
-}
-
-fn link_error(step_name: &str, e: LinkError) -> JsValue {
-    let code = match e {
-        LinkError::NotHelper => "not_helper",
-        LinkError::Helper(_) => "helper_error",
-        LinkError::Io(_) => "connection_lost",
-    };
-    step_error(step_name, code, e)
 }
 
 fn pair_error(e: IdeviceError) -> JsValue {
@@ -257,67 +186,8 @@ where
     .to_string())
 }
 
-/// Pairs one iPhone through a LAN helper. `on_event` gets JSON text:
-/// `{"stage":"advertising"}`, `{"stage":"device_connected","deviceIp":…}`,
-/// `{"stage":"code","code":"123456"}`, `{"stage":"paired"}`.
-/// Resolves with JSON text holding the new pairing file (base64; it holds
-/// the private key) and what the iPhone said about itself.
-#[wasm_bindgen(js_name = pairViaHelper)]
-pub async fn pair_via_helper(
-    dialer: JsDialer,
-    helper_host: String,
-    helper_port: u16,
-    device_port: u16,
-    host_name: String,
-    on_event: js_sys::Function,
-) -> Result<String, JsValue> {
-    let dialer = Dialer::new(dialer);
-    let address = parse_ip(&helper_host, "helper_address")?;
-    // The interface the helper sends the announcement on. Reached over
-    // IPv6, the page doesn't know the helper's IPv4: 0.0.0.0 lets it use its
-    // default interface (the announcement then carries an AAAA record).
-    let interface = match address {
-        std::net::IpAddr::V4(a) => a,
-        std::net::IpAddr::V6(_) => Ipv4Addr::UNSPECIFIED,
-    };
-    let identity = Identity::new(&host_name);
-    let (announce, goodbye) = identity.packets(address, device_port);
-
-    tracing::info!("dialing the helper at {helper_host}:{helper_port}");
-    let mut stream = dial(&dialer, "dial_helper", &helper_host, helper_port).await?;
-    stream
-        .write_all(&hello(interface, &announce, &goodbye))
-        .await
-        .map_err(|e| link_error("helper", LinkError::Io(e)))?;
-
-    let (tag, helper_version) = match timeout(Duration::from_secs(HELPER_REPLY_SECS), read_frame(&mut stream)).await {
-        Ok(Ok(frame)) => frame,
-        Ok(Err(e)) => return Err(link_error("helper", e)),
-        Err(_) => return Err(step_error("helper", "not_helper", "no answer from the helper")),
-    };
-    if &tag != b"SIWA" {
-        return Err(link_error("helper", LinkError::NotHelper));
-    }
-    tracing::info!("helper {helper_version} is advertising {host_name}");
-    emit(&on_event, json!({ "stage": "advertising", "helper": helper_version, "hostName": host_name }));
-
-    let device_ip = match timeout(Duration::from_secs(WAIT_DEVICE_SECS), read_frame(&mut stream)).await {
-        Ok(Ok((tag, ip))) if &tag == b"SIWD" => ip,
-        Ok(Ok(_)) => return Err(link_error("wait_device", LinkError::NotHelper)),
-        Ok(Err(e)) => return Err(link_error("wait_device", e)),
-        Err(_) => {
-            return Err(step_error("wait_device", "timeout", format!(
-                "the iPhone didn't connect within {} minutes", WAIT_DEVICE_SECS / 60
-            )));
-        }
-    };
-    tracing::info!("the iPhone connected from {device_ip}");
-    emit(&on_event, json!({ "stage": "device_connected", "deviceIp": device_ip }));
-    accept_pairing(stream, identity, &device_ip, &on_event).await
-}
-
-/// A new identity for a pairing without the helper's link (Manual Relay,
-/// Direct): something else announces it and passes the iPhone's connection
+/// A new identity for a pairing (Manual Relay, Direct, Another Relay):
+/// something else announces it and passes the iPhone's connection
 /// through as it is. `address`:`device_port` is where the iPhone connects.
 /// Resolves with JSON text `{identity, announce, goodbye}`: the identity for
 /// `pairRaw` (secret: keep it in memory), the mDNS packets as base64.
@@ -393,7 +263,8 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Prefixed<S> {
 /// connects, with `identity` from `pairPrepare`: a relay the user set up
 /// (socat between `host`:`port` and the port in the announcement), or a
 /// connection the worker accepted itself (Direct; then `dialer` hands that
-/// one over). Events as `pairViaHelper`'s. `device_ip`: the iPhone's address when the
+/// one over). Events: `{"stage":"advertising"}`, `{"stage":"device_connected","deviceIp":…}`,
+/// `{"stage":"code","code":"123456"}`, `{"stage":"paired"}`. `device_ip`: the iPhone's address when the
 /// caller knows it (a listener saw it connect), else empty.
 #[wasm_bindgen(js_name = pairRaw)]
 pub async fn pair_raw(
@@ -431,19 +302,6 @@ pub async fn pair_raw(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hello_layout() {
-        let h = hello(Ipv4Addr::new(192, 168, 68, 67), &[1, 2, 3], &[9]);
-        assert_eq!(&h[..4], b"SIWH");
-        assert_eq!(h[4], LINK_VERSION);
-        assert_eq!(&h[5..9], &[192, 168, 68, 67]);
-        assert_eq!(&h[9..11], &[0, 3]);
-        assert_eq!(&h[11..14], &[1, 2, 3]);
-        assert_eq!(&h[14..16], &[0, 1]);
-        assert_eq!(h[16], 9);
-        assert_eq!(h.len(), 17);
-    }
 
     #[test]
     fn an_identity_survives_the_page() {

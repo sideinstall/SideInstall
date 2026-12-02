@@ -19,7 +19,6 @@ import { app, saveState } from "../state/app-state.svelte";
 import { adoptedRecord, findSignedApps, liveSerials, type FoundApp } from "../state/adopt";
 import type { AppleRecord, AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
 import { sameAppleId } from "../state/store";
-import { parseRelayLink } from "../lib/relay-rtc";
 
 export function state(): StateV1 {
   if (!app.state) throw new Error("state not loaded");
@@ -104,7 +103,7 @@ export function target(d: DeviceRecord): DeviceTarget {
 /**
  * Saves a device made on the Devices page (pairing) and makes it current.
  * `host` is the address to use from now on (e.g. its tailnet 100.x); by
- * default the Wi-Fi address the helper saw during pairing.
+ * default the Wi-Fi address the relay saw during pairing.
  */
 export async function addPairedDevice(r: PairResult, host = ""): Promise<DeviceRecord> {
   const s = state();
@@ -188,7 +187,7 @@ export async function connectDevice(d: DeviceRecord): Promise<DeviceInfo> {
 
 /** Hosts to offer as a device's address, and where they came from. */
 export interface PeerList {
-  /** "tailnet": tailscale-web's nodes. "relay": the Wisp relay's GET /api/peers. */
+  /** "tailnet": tailscale-web's nodes. "relay": the Wisp relay's PEERS. */
   source: "tailnet" | "relay";
   peers: NetworkPeer[];
   /** Tailscale: the exit node in use (its 100.x and machine name). */
@@ -227,19 +226,18 @@ export async function networkPeers(): Promise<PeerList | null> {
     return { source: "tailnet", peers: [], note: t("tailnet.notConnected") };
   }
   const url = c.mode === "wisp" ? c.wispUrl : c.devUrl;
-  return url ? relayPeers(url) : null;
+  return url ? relayPeers() : null;
 }
 
-/** GET /api/peers next to the relay's /wisp/ (WISPProxy). Older relays have none: no list, no error. */
-async function relayPeers(wispUrl: string): Promise<PeerList> {
-  // Over the relay's WebRTC entry there is no HTTP to ask.
-  if (parseRelayLink(wispUrl)) return { source: "relay", peers: [], note: t("host.relayRtcNoList") };
+/**
+ * The relay's PEERS, over the Wisp connection itself (WebSocket or WebRTC
+ * alike). A relay without the information extension: no list, no error.
+ */
+async function relayPeers(): Promise<PeerList> {
   try {
-    const api = new URL("../api/peers", wispUrl.replace(/^ws/i, "http"));
-    const res = await fetch(api, { signal: AbortSignal.timeout(5000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { source?: string; peers?: NetworkPeer[]; error?: string };
-    const peers = (body.peers ?? []).filter((p) => typeof p?.ip === "string");
+    const body = await engine.call("relayPeers", {});
+    if (!body) return { source: "relay", peers: [], note: t("host.relayNoList") };
+    const peers = body.peers.filter((p) => typeof p?.ip === "string");
     return {
       source: "relay",
       peers: peers.map((p) => ({ ip: p.ip, name: p.name || p.ip, os: p.os ?? "", online: p.online ?? true })),

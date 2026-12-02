@@ -37,12 +37,12 @@ console_error_panic_hook = "0.1"
 # The page's QR scanner when the browser has no BarcodeDetector. quirc's
 # algorithm in Rust; no image decoding needed (frames come as greyscale).
 rqrr = { version = "0.11", default-features = false }
+# qr.rs: QR codes the page shows (a WebRTC answer to type into a relay)
+qrcodegen = "1.8"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasmtimer = { version = "0.4", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
-# qr.rs tests: QR codes to read
-qrcodegen = "1.8"
 # examples/fake_iphone.rs only
 tokio = { workspace = true, features = ["net", "rt", "macros", "io-util", "io-std", "time"] }

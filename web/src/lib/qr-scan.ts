@@ -1,5 +1,5 @@
 // Reading a QR code from the camera or a picture, in the page: the pairing
-// helper's link, scanned where it's needed. Opened with the iPhone's Camera
+// relay's link, scanned where it's needed. Opened with the iPhone's Camera
 // app, a link opens in Safari, and a Home Screen web app keeps its data apart
 // from Safari's: so scanning in the page is the way that always lands here.
 //

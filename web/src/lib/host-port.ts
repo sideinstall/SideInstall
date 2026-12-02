@@ -1,6 +1,6 @@
 // "192.168.1.23", "192.168.1.23:50891", "2001:db8::1" or "[2001:db8::1]:50891"
 // → address and port. The pairing
-// helper's address: helpers on other devices (an iOS app that relays TCP,
+// relay's address: relays on other devices (an iOS app that relays TCP,
 // say) may listen on another port.
 
 export interface HostPort {
