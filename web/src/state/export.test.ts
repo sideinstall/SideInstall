@@ -42,7 +42,6 @@ function sampleState(): StateV1 {
   s.settings.anisette.remote.serverUrl = "https://ani.example.com";
   s.connection = {
     mode: "wisp",
-    devUrl: "",
     wispUrl: "wss://relay.example.ts.net/wisp/",
     tailscale: { controlUrl: "", exitNode: "", nodeState: { _machinekey: '"bWs="' } },
   };

@@ -11,7 +11,8 @@
 //   iPhone itself.
 
 import type { AnnounceMode, Endpoints } from "../engine-client/protocol";
-import { isCgnat, isIpv4, isLoopback, isPrivateIpv4 } from "./self-ip";
+import { LOCALDEVVPN, onOneLan } from "./device-host";
+import { isCgnat, isIpv4, isLoopback, isPrivateIpv4, sameNetwork } from "./self-ip";
 
 export type Situation =
   /** Tailscale in the page: no relay, nothing to ask. */
@@ -66,14 +67,6 @@ function usable(ip: string | null | undefined): ip is string {
   return !!ip && isIpv4(ip) && !isLoopback(ip) && ip !== "0.0.0.0";
 }
 
-/** a and b in one network of `prefix` bits (/24 when unknown). */
-function sameNetwork(a: string, b: string, prefix: number | null): boolean {
-  const bits = prefix && prefix > 0 && prefix <= 32 ? prefix : 24;
-  const n = (ip: string) => ip.split(".").reduce((acc, o) => (acc << 8) + Number(o), 0) >>> 0;
-  const mask = bits === 32 ? 0xffffffff : (~((1 << (32 - bits)) - 1) >>> 0);
-  return ((n(a) & mask) >>> 0) === ((n(b) & mask) >>> 0);
-}
-
 function fromSelf(self: string | null): Pick<Guess, "unicast" | "target" | "targetFrom"> {
   return self ? { unicast: "ok", target: self, targetFrom: "self" } : { unicast: "needs_ip", target: null, targetFrom: null };
 }
@@ -104,20 +97,23 @@ export function guessAnnounce(input: GuessInput): Guess {
   const relayIp = usable(ends.relayIp) ? ends.relayIp : null;
   const peerIp = usable(ends.peerIp) ? ends.peerIp : null;
 
-  if (relayIp && (peerIp === relayIp || self === relayIp)) {
-    // The page reached a relay on its own address: iSH on this iPhone. No multicast there.
+  // The page reached a relay on its own address, or at 10.7.0.1 through
+  // LocalDevVPN (which loops this device's traffic back from there): the
+  // relay runs on this device (iSH, a playground). No multicast there.
+  if (peerIp === LOCALDEVVPN || (relayIp && (peerIp === relayIp || self === relayIp))) {
+    const target = relayIp && relayIp !== LOCALDEVVPN ? relayIp : self;
     return {
       situation: "same_device",
       broadcast: "warn",
-      unicast: "ok",
+      unicast: target ? "ok" : "needs_ip",
       preferred: "unicast",
-      target: relayIp,
-      targetFrom: "relay",
-      mismatch: !!self && self !== relayIp,
+      target,
+      targetFrom: target ? (target === relayIp ? "relay" : "self") : null,
+      mismatch: !!self && !!relayIp && self !== relayIp,
     };
   }
 
-  if (relayIp && peerIp && isPrivateIpv4(relayIp) && isPrivateIpv4(peerIp) && sameNetwork(relayIp, peerIp, ends.relayPrefix)) {
+  if (relayIp && peerIp && onOneLan(relayIp, peerIp, ends.relayPrefix)) {
     // Another machine on the iPhone's Wi-Fi: the page came from the iPhone's Wi-Fi address.
     return {
       situation: "lan_relay",

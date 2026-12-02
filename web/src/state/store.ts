@@ -34,7 +34,6 @@ export function defaultConnection(): ConnectionSettings {
   return {
     // Mode A is the default for most users (docs/architecture.md section 4.2).
     mode: "tailscale",
-    devUrl: "",
     wispUrl: "",
     tailscale: { controlUrl: "", exitNode: "" },
   };
@@ -135,7 +134,7 @@ export function sanitizeConnection(x: unknown): ConnectionSettings {
   const d = defaultConnection();
   if (!isObj(x)) return d;
   const ts = isObj(x.tailscale) ? x.tailscale : {};
-  const mode = x.mode === "dev" || x.mode === "wisp" || x.mode === "tailscale" ? x.mode : d.mode;
+  const mode = x.mode === "wisp" || x.mode === "tailscale" ? x.mode : d.mode;
   const nodeState = strRecord(ts.nodeState);
   const tailscale: ConnectionSettings["tailscale"] = {
     ...ts,
@@ -144,7 +143,8 @@ export function sanitizeConnection(x: unknown): ConnectionSettings {
   };
   if (nodeState && Object.keys(nodeState).length > 0) tailscale.nodeState = nodeState;
   else delete tailscale.nodeState;
-  return { ...x, mode, devUrl: str(x.devUrl), wispUrl: str(x.wispUrl), tailscale } as ConnectionSettings;
+  const { devUrl: _gone, ...rest } = x;
+  return { ...rest, mode, wispUrl: str(x.wispUrl), tailscale } as ConnectionSettings;
 }
 
 export function sanitizeDevice(x: unknown, w: Warnings): DeviceRecord | null {

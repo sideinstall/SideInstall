@@ -6,6 +6,7 @@ import type {
   AppleTeam,
   DeviceInfo,
   DeviceTarget,
+  Endpoints,
   EntitlementWish,
   InstallRequest,
   InstallResult,
@@ -14,6 +15,7 @@ import type {
   ProgressEvent,
   NetworkPeer,
 } from "../engine-client/protocol";
+import { thisDeviceHost, type HostVia } from "../lib/device-host";
 import { t } from "../lib/i18n";
 import { asIsCheck } from "../lib/own-build";
 import { app, saveState } from "../state/app-state.svelte";
@@ -43,6 +45,7 @@ function uuid(): string {
 /** Sends the connection settings to the worker (on load and on change). */
 export async function applyConnection() {
   const s = state();
+  connectionEnds = null;
   await engine.call("configureConnection", { connection: plain(s.connection) });
   // Mode A with a saved login: rejoin the tailnet now, so device and Apple
   // calls work without a trip to Settings after every reload.
@@ -85,7 +88,6 @@ function plain<T>(v: T): T {
 
 export function connectionReady(): boolean {
   const c = state().connection;
-  if (c.mode === "dev") return !!c.devUrl;
   if (c.mode === "wisp") return !!c.wispUrl;
   return true;
 }
@@ -97,8 +99,21 @@ export function currentDevice(): DeviceRecord | null {
   return s.devices.find((d) => d.id === s.currentDeviceId) ?? s.devices[0] ?? null;
 }
 
+/** What the page's relay says about the connection, for devices the page runs on; asked once per connection. */
+let connectionEnds: Endpoints | null = null;
+
+async function knowConnection(): Promise<void> {
+  if (connectionEnds) return;
+  connectionEnds = await engine.call("relayEndpoints", {}).catch(() => null);
+}
+
+/** The device's address now: the one on record, or for the device the page runs on, the one its connection reaches it at. */
+export function deviceHost(d: DeviceRecord): { host: string; via: HostVia } {
+  return d.thisDevice ? thisDeviceHost(connectionEnds, d.host) : { host: d.host, via: "stored" };
+}
+
 export function target(d: DeviceRecord): DeviceTarget {
-  return { deviceId: d.id, host: d.host, port: d.pairingPort || 49152, pairingFile: d.pairingFile };
+  return { deviceId: d.id, host: deviceHost(d).host, port: d.pairingPort || 49152, pairingFile: d.pairingFile };
 }
 
 /**
@@ -106,7 +121,7 @@ export function target(d: DeviceRecord): DeviceTarget {
  * `host` is the address to use from now on (e.g. its tailnet 100.x); by
  * default the Wi-Fi address the relay saw during pairing.
  */
-export async function addPairedDevice(r: PairResult, host = ""): Promise<DeviceRecord> {
+export async function addPairedDevice(r: PairResult, host = "", thisDevice = false): Promise<DeviceRecord> {
   const s = state();
   const id = r.device.udid || r.identifier;
   const record: DeviceRecord = {
@@ -120,6 +135,7 @@ export async function addPairedDevice(r: PairResult, host = ""): Promise<DeviceR
     hostAltIrk: r.hostAltIrk,
     hostUuid: uuid(),
     addedAt: nowIso(),
+    ...(thisDevice ? { thisDevice: true } : {}),
   };
   s.devices = [...s.devices.filter((d) => d.id !== id), record];
   s.currentDeviceId = id;
@@ -167,21 +183,32 @@ export async function removeDevice(id: string) {
  * answer, finds the pairing port again and remembers it.
  */
 export async function connectDevice(d: DeviceRecord): Promise<DeviceInfo> {
-  if (!d.host) throw new Error(t("devices.needHost"));
+  if (d.thisDevice) await knowConnection();
+  const { host, via } = deviceHost(d);
+  if (!host) throw new Error(t("devices.needHost"));
   try {
+    try {
+      const info = await engine.call("deviceConnect", { target: target(d) });
+      await rememberInfo(d, info);
+      return info;
+    } catch (e) {
+      const err = e as EngineCallError;
+      if (err.step !== "dial_pairing" && err.step !== "handshake") throw e;
+    }
+    const port = await engine.call("findPairingPort", { host, hint: d.pairingPort });
+    d.pairingPort = port;
+    await saveState();
     const info = await engine.call("deviceConnect", { target: target(d) });
     await rememberInfo(d, info);
     return info;
   } catch (e) {
-    const err = e as EngineCallError;
-    if (err.step !== "dial_pairing" && err.step !== "handshake") throw e;
+    // Through LocalDevVPN: nothing answers at 10.7.0.1 while it is off.
+    const code = (e as EngineCallError).code;
+    if (via === "localdevvpn" && (code === "refused" || code === "timeout" || code === "unreachable" || code === "no_answer" || code === "not_found")) {
+      throw new Error(t("devices.localDevVpn", { message: e instanceof Error ? e.message : String(e) }));
+    }
+    throw e;
   }
-  const port = await engine.call("findPairingPort", { host: d.host, hint: d.pairingPort });
-  d.pairingPort = port;
-  await saveState();
-  const info = await engine.call("deviceConnect", { target: target(d) });
-  await rememberInfo(d, info);
-  return info;
 }
 
 // ---------------------------------------------------------------- tailnet
@@ -226,8 +253,7 @@ export async function networkPeers(): Promise<PeerList | null> {
     if (st?.phase === "loading" || st?.phase === "starting") return { source: "tailnet", peers: [], waiting: true };
     return { source: "tailnet", peers: [], note: t("tailnet.notConnected") };
   }
-  const url = c.mode === "wisp" ? c.wispUrl : c.devUrl;
-  return url ? relayPeers() : null;
+  return c.wispUrl ? relayPeers() : null;
 }
 
 /**

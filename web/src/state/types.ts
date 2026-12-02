@@ -9,13 +9,15 @@
 
 import type { SettingsV1 } from "./settings";
 
-export type ConnectionMode = "dev" | "wisp" | "tailscale";
+export type ConnectionMode = "wisp" | "tailscale";
 
 export interface ConnectionSettings {
   mode: ConnectionMode;
-  /** "dev": the local Wisp relay in dev mode (WISPProxy: wispproxy --dev), e.g. ws://192.168.1.10:8790/wisp/ */
-  devUrl: string;
-  /** "wisp": a Wisp relay (Mode B), e.g. wss://relay.tailnet-name.ts.net/wisp/ */
+  /**
+   * "wisp": a Wisp relay (Mode B): wss://relay.tailnet-name.ts.net/wisp/, a
+   * WebRTC link from one (#/settings?relay=…&rtc=…), or in development the
+   * local one (wispproxy --dev), ws://192.168.1.10:8790/wisp/.
+   */
   wispUrl: string;
   /** "tailscale": Mode A. */
   tailscale: {
@@ -49,6 +51,12 @@ export interface DeviceRecord {
   addedAt: string;
   /** Email of the Apple ID that signs installs to it; none = the default one. */
   appleId?: string;
+  /**
+   * The page runs on this device (it was paired through the page's relay
+   * from this device's own address): its address follows the connection
+   * (lib/device-host.ts), `host` is the fallback.
+   */
+  thisDevice?: boolean;
 }
 
 export interface CertificateRecord {

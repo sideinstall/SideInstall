@@ -101,7 +101,6 @@ function wisp(url: string): WispDialer {
 /** The Wisp relay the connection settings name, if any. */
 function currentWisp(): WispDialer | null {
   if (connection?.mode === "wisp" && connection.wispUrl) return wisp(connection.wispUrl);
-  if (connection?.mode === "dev" && connection.devUrl) return wisp(connection.devUrl);
   return null;
 }
 
@@ -109,9 +108,6 @@ function currentWisp(): WispDialer | null {
 function dialer(): JsDialer {
   if (!connection) throw codeError("no_connection", "No connection set up: Settings › Connection.");
   switch (connection.mode) {
-    case "dev":
-      if (!connection.devUrl) throw codeError("no_connection", "Set the development relay URL in Settings › Connection.");
-      return wisp(connection.devUrl);
     case "wisp":
       if (!connection.wispUrl) throw codeError("no_connection", "Set the relay URL in Settings › Connection.");
       return wisp(connection.wispUrl);

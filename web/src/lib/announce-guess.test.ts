@@ -23,6 +23,11 @@ describe("guessAnnounce", () => {
     // A loopback peer says nothing, but the page's own address does.
     const h = guess({ endpoints: ends({ relayIp: "192.168.1.23", peerIp: "127.0.0.1" }), selfIp: "192.168.1.23" });
     expect(h.situation).toBe("same_device");
+    // Through LocalDevVPN at the link's fixed 10.7.0.1: same device, unicast to its Wi-Fi address.
+    const v = guess({ endpoints: ends({ relayIp: "192.168.1.23", peerIp: "10.7.0.1" }) });
+    expect(v).toMatchObject({ situation: "same_device", preferred: "unicast", target: "192.168.1.23", targetFrom: "relay" });
+    const w = guess({ endpoints: ends({ peerIp: "10.7.0.1" }) });
+    expect(w).toMatchObject({ situation: "same_device", unicast: "needs_ip", target: null });
   });
 
   it("broadcasts from a relay on the LAN, and can unicast to the page's address", () => {
@@ -30,6 +35,13 @@ describe("guessAnnounce", () => {
     expect(g).toMatchObject({ situation: "lan_relay", broadcast: "ok", unicast: "ok", preferred: "broadcast", target: "192.168.1.23", targetFrom: "relay", mismatch: false });
     const h = guess({ endpoints: ends({ relayIp: "192.168.1.10", peerIp: "192.168.1.23" }), selfIp: "192.168.1.99" });
     expect(h).toMatchObject({ target: "192.168.1.99", targetFrom: "self", mismatch: true });
+  });
+
+  it("takes a LAN with public addresses when the relay says its prefix", () => {
+    const g = guess({ endpoints: ends({ relayIp: "203.0.113.10", peerIp: "203.0.113.77", relayPrefix: 24 }) });
+    expect(g).toMatchObject({ situation: "lan_relay", target: "203.0.113.77", targetFrom: "relay" });
+    // Without the prefix two public addresses say nothing.
+    expect(guess({ endpoints: ends({ relayIp: "203.0.113.10", peerIp: "203.0.113.77" }) }).situation).toBe("remote_relay");
   });
 
   it("needs the iPhone's address when the page comes through a tailnet or another network", () => {

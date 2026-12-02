@@ -112,7 +112,7 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
 
 ## 10. 取得 pairing file（在網頁裡配對）
 
-在 iPhone 的 Safari 上跑「裝置」頁的配對，這台 Mac 當配對用的 relay（WISPProxy 的 `--pairing`）。iPhone 和 Mac 要連同一個 Wi-Fi。三個 repo（SideInstall、WISPProxy、sideinstall.github.io）放在同一個資料夾下。
+在 iPhone 的 Safari 上跑「裝置」頁的配對，這台 Mac 當配對用的 relay（WISPProxy 的 `--out pair`）。iPhone 和 Mac 要連同一個 Wi-Fi。三個 repo（SideInstall、WISPProxy、sideinstall.github.io）放在同一個資料夾下。
 
 1. 建置 engine（同第 9 節）。
 2. 在 Mac 上開兩個程式：
@@ -122,10 +122,10 @@ webtun connector 多做一個只在開發時用的後端，讓 Mac 上的瀏覽�
    ```
 
    ```bash
-   go -C ../WISPProxy run ./cmd/wispproxy --pairing --site http://<Mac 的 IP>:5173/
+   go -C ../WISPProxy run ./cmd/wispproxy --out pair --site http://<Mac 的 IP>:5173/
    ```
 
-   - `--pairing` 只開 WebRTC 入口（UDP 50891），只套用 `pairing` 範本：TCP listen 50890 或系統挑的埠、只收區網位址；UDP 只能送到 224.0.0.251:5353；不替網頁連任何地方。每次執行都印出新的 QR code。
+   - `--out pair` 只開 WebRTC 入口（UDP 50891），只套用 `pairing` 範本：TCP listen 50890 或系統挑的埠、只收區網位址；UDP 送到 224.0.0.251:5353 或區網位址的 5353；不替網頁連任何地方。每次執行都印出新的 QR code（`--ice random`）。
    - `--site` 讓 QR code 打開開發用網站。
 3. 用 iPhone 的相機掃 relay 印的 QR code：Safari 會打開「裝置 › 加入 iPhone › 無線配對 › 另一個 relay」，「連線網址」已經填好。
 4. 按「開始配對」，會跳出小視窗。到「設定 › 隱私權與安全性 › 開發者模式」，點「與 Sideinstall Web 配對」，輸入 iPhone 密碼，再輸入小視窗上的配對碼。
@@ -139,7 +139,7 @@ iPad 的 Swift relay（WISPProxy 的 `swift/wisp-relay.swift`）用法一樣：�
 cargo run -p siw-engine --example fake_iphone -- 127.0.0.1:50890 --pin-file <檔案>
 ```
 
-它扮演 iPhone 那一方，連到 relay 在 50890 的 listener，跑 idevice 的 pair-setup，配對碼從標準輸入讀（或用 `--pin-file`，等檔案出現再讀）。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁會顯示 `missing string field remotepairing_udid`。到這一步就表示網頁 → WebRTC → relay → iPhone 整條路和配對碼都對了。在 Mac 上測時，用內建瀏覽器（Chromium）打開 relay 印的連結即可；連結裡的位址要是區網 IP（Chromium 的 WebRTC 不會連 127.0.0.1）。2026-12-02 用 `wispproxy --pairing`（`no_tailnet` 版）在內建瀏覽器上跑到 M4；Swift relay（在 Mac 上用 `swiftc -O` 建置）在 iOS 模擬器的 Safari 上跑到 M4：Safari 的 DTLS 憑證簽章驗過，Bonjour 公告登記在 Safari 連進來的那張網卡，結束時撤銷。
+它扮演 iPhone 那一方，連到 relay 在 50890 的 listener，跑 idevice 的 pair-setup，配對碼從標準輸入讀（或用 `--pin-file`，等檔案出現再讀）。目前只能跑到 M4：idevice 的客戶端在 M5 送的是電腦的資料，沒有真 iPhone 會帶的 `remotepairing_udid`，網頁會顯示 `missing string field remotepairing_udid`。到這一步就表示網頁 → WebRTC → relay → iPhone 整條路和配對碼都對了。在 Mac 上測時，用內建瀏覽器（Chromium）打開 relay 印的連結即可；連結裡的位址要是區網 IP（Chromium 的 WebRTC 不會連 127.0.0.1）。2026-12-02 用 `wispproxy --pairing`（當時的參數，現在是 `--out pair`；`no_tailnet` 版）在內建瀏覽器上跑到 M4；Swift relay（在 Mac 上用 `swiftc -O` 建置）在 iOS 模擬器的 Safari 上跑到 M4：Safari 的 DTLS 憑證簽章驗過，Bonjour 公告登記在 Safari 連進來的那張網卡，結束時撤銷。
 
 ## 11. 模式 A：Tailscale
 
@@ -177,9 +177,9 @@ ICMP、traceroute 和 UDP 是我們自己編的 tailscale-web 加的（`third_pa
 
 ### 操作卡住時
 
-沒有進度超過 20 秒，頁面上方會出現提示和「取消」。測法：寫一個完成 Wisp 握手後就不再回應的假 relay（回一個 stream 0 的 CONTINUE，之後什麼都不回），「設定 › 連線 › 開發用」指向它，再用「網路除錯 › curl」發一個請求。第 20 秒出現提示，按「取消」不到 1 秒就結束並顯示「已取消。」（2026-12-01 在內建瀏覽器測過）。tailscale-web 斷線的情形由 `tailscale-dialer.test.ts` 測（Go 程式停掉、取消）。
+沒有進度超過 20 秒，頁面上方會出現提示和「取消」。測法：寫一個完成 Wisp 握手後就不再回應的假 relay（回一個 stream 0 的 CONTINUE，之後什麼都不回），「設定 › 連線 › Wisp relay」填它的 ws:// 網址，再用「網路除錯 › curl」發一個請求。第 20 秒出現提示，按「取消」不到 1 秒就結束並顯示「已取消。」（2026-12-01 在內建瀏覽器測過）。tailscale-web 斷線的情形由 `tailscale-dialer.test.ts` 測（Go 程式停掉、取消）。
 
-## 13. 配對用的 relay（WISPProxy `--pairing`）
+## 13. 配對用的 relay（WISPProxy，當時叫 `--pairing`）
 
 原始碼、測試和建置都在 [WISPProxy](https://github.com/sideinstall/WISPProxy)（它的 README 有怎麼測）。在它的 clone 裡：
 
@@ -191,9 +191,9 @@ go test ./...
 sh scripts/build.sh
 ```
 
-- 建好的檔案在 `dist/`：完整版 `wispproxy-*` 和不含 tsnet 的 `wispproxy-lite-*`（Linux x86_64、aarch64，macOS universal，Windows exe）。發佈時推一個 `v*` tag，GitHub Actions 的 release workflow 會建置並放進 release；網站的 `relay.sh`（WISPProxy 的 `install.sh`）從最新的 release 下載 lite 版，用 `--pairing` 執行。
+- 建好的檔案在 `dist/`：完整版 `wispproxy-*` 和不含 tsnet 的 `wispproxy-lite-*`（Linux x86_64、aarch64，macOS universal，Windows exe）。發佈時推一個 `v*` tag，GitHub Actions 的 release workflow 會建置並放進 release；網站的 `relay.sh`（WISPProxy 的 `install.sh`）從最新的 release 下載 lite 版，用預設值執行（當時是 `--pairing`）。
 - 在本機試安裝腳本，不從 release 下載：`WISPPROXY_BASE=file://$PWD/dist sh install.sh --version`。
-- 不帶參數執行（Windows 點兩下）就是 `--pairing`。Windows 這裡沒有機器可以測：CI 在 Linux、macOS、Windows 跑 `go test`；真的點兩下、防火牆、SmartScreen 和多播到 iPhone 要在實機上測。
+- 不帶參數執行（Windows 點兩下）就是預設的 relay（當時是 `--pairing`，2026-12-03 起是配對加安裝、服務區網）。Windows 這裡沒有機器可以測：CI 在 Linux、macOS、Windows 跑 `go test`；真的點兩下、防火牆、SmartScreen 和多播到 iPhone 要在實機上測。
 
 ## 14. 經 WebRTC 連 relay
 
@@ -220,7 +220,7 @@ relay 那台的防火牆擋掉所有連入的 UDP 時（例如 Windows 防火牆
 
 沒有 iPhone 時，在 Mac 上用 socat 和假 iPhone 測：
 
-1. 開發用網站和 `wispproxy --dev`（第 10 節），連線方式選「開發用」。`--dev` 不放行 127.0.0.1，轉送的 IP 要填 Mac 的區網 IP。
+1. 開發用網站和 `wispproxy --dev`（第 10 節），連線方式選「Wisp relay」，填 `ws://<Mac 的 IP>:8790/wisp/`（2026-12-03 起沒有另外的「開發用」連線方式）。`--dev` 不放行 127.0.0.1，轉送的 IP 要填 Mac 的區網 IP。
 2. `socat TCP4-LISTEN:50891,reuseaddr TCP4-LISTEN:50890,reuseaddr`
 3. 「無線配對 › 手動轉送」填 Mac 的區網 IP，看封包（hex 裡應該有那個 IP 的 4 個位元組，例如 127.0.0.1 是 `7f 00 00 01`）和 socat 指令，按「開始配對」，網頁顯示「已連上轉送」。
 4. `fake_iphone 127.0.0.1:50890 --pin-file <檔案>`，把配對碼寫進檔案，應該跑到 M4（`missing string field remotepairing_udid`）。socat 配對一次就結束。
@@ -254,3 +254,24 @@ relay 那台的防火牆擋掉所有連入的 UDP 時（例如 Windows 防火牆
   - 真的 Safari 給相機權限後讀到的 IP；
   - 捷徑在 iOS 上回來時開在哪個分頁；
   - 「取得目前 IP 位址」開著 VPN 時給什麼。
+
+## 20. 在這台上安裝（iSH 或 iPad 的 Swift relay，加 LocalDevVPN）
+
+- 2026-12-03 真 iPhone（iOS 27）：iSH 裡跑 WISPProxy 的 i386 版 `--pairing`，Safari 經 WebRTC 連它，用「投送」宣告到 iPhone 自己的 Wi-Fi IP；「設定 › 開發者模式」列出了「與 Sideinstall Web 配對」，點了之後 iPhone 連進 relay，網頁跳出配對碼（已經配對過，沒有輸入）。
+- iSH 的系統呼叫問題可以在 Mac 上用 iSH 的命令列版重現（照 ish-app/ish 的 README 建：meson、ninja、lld、libarchive；`tools/fakefsify` 把 i386 的 Alpine minirootfs 轉成檔案系統，再用 `./ish -f alpine /bin/sh -c …` 跑。剛 kill 掉 ish 之後第一次啟動偶爾會卡住，先跑一次 `/bin/true`）。用它驗證過：relay 退回 0.0.0.0 的 WebRTC、listen、後備的 accept、把連線交給網頁。
+- `lib/device-host.ts` 有單元測試。
+- 還沒在 iPhone 上測：relay 當連線代理、裝置位址自動用 10.7.0.1、經 LocalDevVPN 列出 App 和安裝、iSH 裡的傳輸速度；iPad 的 Swift relay 全部都還沒在 iPad 上跑過。
+
+## 21. relay 的三個設定（`--out`、`--in`、`--ice`）
+
+- 2026-12-03 在 Mac 上：
+  - WISPProxy 的 Go、Rust 測試全過（含 `no_tailnet`、拿掉範本的版本、386 的 vet）；新的測試涵蓋三個參數的解析和預設值、`sign`／`pair`／`full` 的規則、`--in` 的關鍵字和 CIDR、listener 也套用 `--in`。
+  - iSH 命令列版：安裝腳本問要不要在打開 iSH 時自動啟動，答「是」後 `~/.profile` 多一段有標記的設定；用 login shell 模擬打開 iSH，relay 在背景啟動，連結是 `#/settings?relay=10.7.0.1:50891,<Wi-Fi IP>:50891`，金鑰從 `rtc.json` 讀回（固定），沒有 QR code，只服務這台。
+  - Swift 版：iOS 15（Swift 5、6）和 macOS 型別檢查過；`--in self` 的連結 `10.7.0.1` 排第一、不印 QR、金鑰固定；`--out pair` 開配對頁、印 QR；用 Swift relay 跑的互通測試全過。
+- 還沒在實機上測：iPhone 上 Safari 經 LocalDevVPN 連到 `10.7.0.1:50891` 的 WebRTC（網頁存的連線換網路後還能用）、iSH 開啟時自動啟動、`--in self` 擋掉區網別台；iPad 上的 Swift relay。
+
+## 22. 連線面板和「跑一個 relay」
+
+- `lib/relay-command.ts`（指令、Windows 檔名、Swift 開頭兩行）和公網 IP 的區網判斷有單元測試。
+- 2026-12-03 內建瀏覽器：「設定 › 連線」只剩 Tailscale 和 Wisp relay 兩個分頁；Wisp 分頁選「只配對＋自己」時，Linux 指令變成 `… | sh -s -- --out pair --in self`，Windows 下載換成 `…-pair.exe` 並附命令列的說明；「配對 › 另一個 relay」沒有 Tailscale 分頁，預設「只配對」。對象選「自己」、平台選 Linux／macOS 時多一排「保活方式」，選 iSH 時指令是 `wget -qO- …/relay.sh | sh -s -- --in self --keepalive ish`，選無時是 `(curl -fsSL … || wget -qO- …) | sh -s -- --in self`。Swift 開頭兩行的改寫要等網站上的 `wisp-relay.swift` 換成新版才看得到（網頁從網站抓它）。
+- 還沒測：Windows 上雙擊 `…-pair.exe`；學校那種公網 IP 的區網。

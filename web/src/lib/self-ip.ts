@@ -47,6 +47,14 @@ export function isLoopback(ip: string): boolean {
   return ip === "::1" || (isIpv4(ip) && octets(ip)[0] === 127);
 }
 
+/** a and b (IPv4) in one network of `prefix` bits (/24 when unknown). */
+export function sameNetwork(a: string, b: string, prefix: number | null): boolean {
+  const bits = prefix && prefix > 0 && prefix <= 32 ? prefix : 24;
+  const n = (ip: string) => ip.split(".").reduce((acc, o) => (acc << 8) + Number(o), 0) >>> 0;
+  const mask = bits === 32 ? 0xffffffff : ~((1 << (32 - bits)) - 1) >>> 0;
+  return ((n(a) & mask) >>> 0) === ((n(b) & mask) >>> 0);
+}
+
 /** The address most likely this iPhone's Wi-Fi IPv4: the first private one; null when none. */
 export function pickWifiIpv4(addresses: string[]): string | null {
   return addresses.find(isPrivateIpv4) ?? null;

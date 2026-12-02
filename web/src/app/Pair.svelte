@@ -38,27 +38,24 @@
     toHex,
   } from "../lib/manual-relay";
   import { PipBoard } from "../lib/pip";
-  import { SITE_URL } from "../lib/site";
   import { app } from "../state/app-state.svelte";
   import { pairingStore } from "../state/pairing.svelte";
   import { routeFor } from "../worker/tailnet-peers";
   import { addPairedDevice, connectionReady, nodeLabel } from "./actions";
   import HostPicker from "./HostPicker.svelte";
-  import QrScanner from "./QrScanner.svelte";
+  import ConnectionPanel from "./connection/ConnectionPanel.svelte";
 
   let { onPaired }: { onPaired?: () => void } = $props();
 
   const HOST_NAME = "Sideinstall Web";
 
   type Method = "relay" | "manual" | "direct";
-  type HelperOs = "windows" | "unix" | "swift";
   type Stage = "idle" | "connecting" | "advertising" | "device" | "code" | "paired" | "failed";
 
   // Only non-secret fields are remembered; the link (it has the relay's
   // ICE password) stays in this tab.
   interface Saved {
     method?: Method;
-    os?: HelperOs;
     deviceHost?: string;
     relayHost?: string;
     relayPort?: string;
@@ -79,13 +76,10 @@
   const handedIp = selfIpInHash(location.hash);
   if (handedIp) history.replaceState(null, "", withoutSelfIp(location.hash));
 
-  const guessOs: HelperOs = /Windows/.test(navigator.userAgent) ? "windows" : "unix";
   // "helper": the retired pairing helper's place.
   const savedMethod = (saved.method as string) === "helper" ? "relay" : saved.method;
   let method = $state<Method>(openedFromLink ? "relay" : (savedMethod ?? "relay"));
-  let os = $state<HelperOs>(saved.os ?? guessOs);
   let linkText = $state(sessionStorage.getItem(LINK_KEY) ?? "");
-  let scanning = $state(false);
   let relayHost = $state(saved.relayHost ?? "");
   let relayPort = $state(saved.relayPort ?? String(RELAY_PAGE_PORT));
   let announceHost = $state(saved.announceHost ?? "");
@@ -109,11 +103,6 @@
   let startButton = $state<HTMLButtonElement>();
   let board: PipBoard | undefined;
 
-  // The pairing relay's installer and Swift version are on this site
-  // (scripts/publish-site.sh); binaries are WISPProxy's release assets.
-  const SITE = SITE_URL.replace(/\/$/, "");
-  const unixCommand = `curl -fsSL ${SITE}/relay.sh | sh`;
-  const WINDOWS_RELAY = "https://github.com/sideinstall/WISPProxy/releases/latest/download/wispproxy-lite-windows-x86_64.exe";
 
   /** The pairing relay's link (its QR code), parsed. */
   const relayLink = $derived(parseRelayLink(linkText));
@@ -125,7 +114,7 @@
   let relaySockets = $state(false);
   $effect(() => {
     const mode = app.state?.connection.mode;
-    if (method !== "direct" || (mode !== "wisp" && mode !== "dev") || !connectionReady()) {
+    if (method !== "direct" || mode !== "wisp" || !connectionReady()) {
       relaySockets = false;
       return;
     }
@@ -292,27 +281,12 @@
   });
 
   $effect(() => {
-    const keep: Saved = { method, os, deviceHost, relayHost, relayPort, announceHost };
+    const keep: Saved = { method, deviceHost, relayHost, relayPort, announceHost };
     localStorage.setItem("siw.pair", JSON.stringify(keep));
   });
   $effect(() => {
     if (linkText.trim()) sessionStorage.setItem(LINK_KEY, linkText.trim());
     else sessionStorage.removeItem(LINK_KEY);
-  });
-
-  // ---------------------------------------------------------------- Swift
-
-  let swiftSource = $state<string | null>(null);
-  let swiftFailed = $state(false);
-  $effect(() => {
-    if (method !== "relay" || os !== "swift" || swiftSource !== null) return;
-    untrack(() => {
-      swiftFailed = false;
-      fetch(`${SITE}/wisp-relay.swift`)
-        .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-        .then((text) => (swiftSource = text))
-        .catch(() => (swiftFailed = true));
-    });
   });
 
   // ---------------------------------------------------------------- Manual Relay
@@ -359,9 +333,7 @@
 
   // ---------------------------------------------------------------- QR code
 
-  function onScanned(text: string) {
-    scanning = false;
-    linkText = text;
+  function onScanned(_text: string) {
     // The scan used the camera, so Safari now shows real addresses: read this iPhone's.
     if (!selfIpValid) void selfIpFromCamera(false);
     // Starting needs a tap of its own (the PiP window opens only during one).
@@ -469,7 +441,13 @@
       stage = "paired";
       const bytes = Uint8Array.from(atob(r.pairingFile), (c) => c.charCodeAt(0));
       pairingStore.current = { bytes, fileName: fileNameFor(r), deviceIp: r.deviceIp, deviceName: r.device.name, bridgeUrl: "" };
-      await addPairedDevice(r, deviceHost.trim());
+      // Paired from this device's own address (the relay saw the page come
+      // from where the iPhone connected): its address follows the
+      // connection from now on, e.g. 10.7.0.1 through a relay on it.
+      const fromHere =
+        !!r.deviceIp &&
+        (r.deviceIp === endpoints?.peerIp || r.deviceIp === selfIpValid || (guess.situation === "same_device" && r.deviceIp === endpoints?.relayIp));
+      await addPairedDevice(r, deviceHost.trim(), fromHere && !deviceHost.trim());
       // A Manual Relay identity is used up: the next pairing gets a new one.
       if (method === "manual") prepared = null;
     } catch (e) {
@@ -559,75 +537,7 @@
     </fieldset>
 
     {#if method === "relay"}
-      <p class="muted">{t("pair.relay.intro")}</p>
-      <fieldset class="segmented">
-        <legend class="visually-hidden">{t("pair.helper.os")}</legend>
-        {#each [["windows", "Windows"], ["unix", "Linux / macOS"], ["swift", "iPad"]] as [value, label] (value)}
-          <label>
-            <input type="radio" name="helper-os" {value} bind:group={os} />
-            <span>{label}</span>
-          </label>
-        {/each}
-      </fieldset>
-
-      {#if os === "windows"}
-        <div class="actions">
-          <a class="button" href={WINDOWS_RELAY}>{t("pair.helper.download")}</a>
-        </div>
-        <small class="muted">{t("pair.windowsHint")}</small>
-      {:else if os === "unix"}
-        <div class="copyable row">
-          <input class="mono" type="text" readonly value={unixCommand} aria-label={t("pair.helper.unix")} />
-          <button class="button secondary small" type="button" onclick={(e) => copy(unixCommand, "unix", e)}>
-            {copied === "unix" ? t("pair.copied") : t("pair.copy")}
-          </button>
-        </div>
-        <small class="muted">{t("pair.step1Hint")}</small>
-      {:else}
-        <p class="muted">{t("pair.swift.intro")}</p>
-        <div class="copyable">
-          <textarea class="mono code-box" readonly aria-label="wisp-relay.swift" value={swiftSource ?? (swiftFailed ? "" : t("pair.swift.loading"))}></textarea>
-          <div class="actions">
-            <button class="button secondary small" type="button" disabled={!swiftSource} onclick={(e) => copy(swiftSource ?? "", "swift", e)}>
-              {copied === "swift" ? t("pair.copied") : t("pair.swift.copy")}
-            </button>
-            <a class="button secondary small" href={`${SITE}/wisp-relay.swift`} target="_blank" rel="noopener">wisp-relay.swift</a>
-          </div>
-        </div>
-        {#if swiftFailed}<p class="warn">{t("pair.swift.failed")}</p>{/if}
-      {/if}
-      <small class="muted">
-        <a href="https://github.com/sideinstall/WISPProxy" target="_blank" rel="noopener">{t("pair.helperSource")}</a>
-      </small>
-
-      <label>
-        <span>{t("pair.link.label")}</span>
-        <div class="row">
-          <input
-            type="text"
-            class="mono"
-            bind:value={linkText}
-            placeholder="https://…/#/devices?pair&relay=…&rtc=…"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            disabled={running}
-          />
-          <button class="button secondary small icon" type="button" disabled={running} onclick={() => (scanning = true)} aria-label={t("pair.link.scan")} title={t("pair.link.scan")}>
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
-              <rect x="8" y="8" width="8" height="8" rx="1" />
-            </svg>
-          </button>
-        </div>
-        <small class="muted">{t("pair.link.hint")}</small>
-      </label>
-      {#if linkText.trim() && !relayLink}
-        <p class="warn">{t("pair.link.bad")}</p>
-      {:else if relayLink}
-        <p class="ok small">{t("pair.link.rtc", { hosts: relayLink.candidates.map((c) => formatHostPort(c, -1)).join(" · ") })}</p>
-        {#if !relayLink.pairing}<p class="muted small">{t("pair.link.fullRelay")}</p>{/if}
-      {/if}
+      <ConnectionPanel tabs={["wisp"]} bind:relay={linkText} use="pair" purpose="pair" disabled={running} onscanned={onScanned} />
     {:else if method === "manual"}
       <p class="muted">{t("pair.manual.intro")}</p>
       <div class="grid2">
@@ -850,14 +760,6 @@
   </section>
 </div>
 
-{#if scanning}
-  <QrScanner
-    title={t("pair.link.scanTitle")}
-    accept={(text) => parseRelayLink(text) !== null}
-    onResult={onScanned}
-    onClose={() => (scanning = false)}
-  />
-{/if}
 
 <style>
   .pair {

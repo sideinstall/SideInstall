@@ -73,6 +73,15 @@
   async function setHost(d: DeviceRecord, host: string) {
     if (d.host === host.trim()) return;
     d.host = host.trim();
+    // An address typed or picked by hand: no longer follows the connection.
+    delete d.thisDevice;
+    delete infos[d.id];
+    await saveState();
+  }
+
+  async function setThisDevice(d: DeviceRecord, on: boolean) {
+    if (on) d.thisDevice = true;
+    else delete d.thisDevice;
     delete infos[d.id];
     await saveState();
   }
@@ -99,10 +108,14 @@
             value={d.host}
             device={d}
             label={t("devices.host")}
-            hint={t("devices.hostHint", { port: d.pairingPort })}
+            hint={d.thisDevice ? t("devices.hostThisDevice", { port: d.pairingPort }) : t("devices.hostHint", { port: d.pairingPort })}
             disabled={testing !== null}
             onchange={(h) => setHost(d, h)}
           />
+          <label class="check">
+            <input type="checkbox" checked={!!d.thisDevice} disabled={testing !== null} onchange={(e) => setThisDevice(d, (e.currentTarget as HTMLInputElement).checked)} />
+            <span>{t("devices.thisDevice")}</span>
+          </label>
           {#if (s?.appleAccounts.length ?? 0) > 0}
             {@const fallback = currentApple()}
             <label class="apple-pick">
@@ -178,6 +191,18 @@
 </div>
 
 <style>
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--tap);
+  }
+
+  .check input {
+    width: 22px;
+    height: 22px;
+  }
+
   .page-devices {
     display: grid;
     gap: 16px;

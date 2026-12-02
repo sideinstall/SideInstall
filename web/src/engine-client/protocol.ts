@@ -500,7 +500,10 @@ export interface SubnetRoute {
 export interface RelayStatus {
   name?: string;
   version?: string;
-  profile?: string;
+  /** What the relay does for the page: "pair" (pairing only), "sign", "full" or "custom". */
+  outbound?: string;
+  /** Whom it serves: "self" (the device it runs on), "lan" or "custom". */
+  inbound?: string;
   mode?: string;
   lan?: boolean;
   exit?: { kind: string; node?: string; online?: boolean };

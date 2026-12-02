@@ -257,7 +257,8 @@ export interface WispPeers {
 export interface WispStatus {
   name?: string;
   version?: string;
-  profile?: "pairing" | "full" | string;
+  outbound?: "pair" | "sign" | "full" | "custom" | string;
+  inbound?: "self" | "lan" | "custom" | string;
   mode?: string;
   lan?: boolean;
   exit?: { kind: string; node?: string; online?: boolean };

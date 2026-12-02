@@ -325,7 +325,7 @@ sequenceDiagram
 | Rust → WASM | `wasm32-unknown-unknown`，用 wasm-bindgen；`wasm-pack build --target web` |
 | tailscale-web | 自己的 fork（`third_party/tailscale-web`，第 14 節的 C0），`scripts/build-tailscale.sh` 用 Go 編成 WASM，放在網站上 |
 | 配對小幫手 | 在自己的 repo [sideinstall/PairingHelper](https://github.com/sideinstall/PairingHelper)（原生 Rust 和 Swift）。`publish-site.sh` 從旁邊的 clone（`../PairingHelper` 或 `$PAIRING_HELPER`）把 `install.sh` 和 Swift 版複製成網站的 `helper.sh`、`pair-helper.swift`；執行檔是它的 release |
-| 開發橋接 | S1 用 `tools/dev-bridge/bridge.mjs`：每條 TCP 連線開一個 WebSocket，只綁 127.0.0.1，只放行命令列給的 IP 和 49152–65535。其他頁面的「開發用」連線方式改走 WISPProxy 的 `wispproxy --dev`（Wisp，跟模式 B 同一套程式） |
+| 開發橋接 | S1 用 `tools/dev-bridge/bridge.mjs`：每條 TCP 連線開一個 WebSocket，只綁 127.0.0.1，只放行命令列給的 IP 和 49152–65535。其他頁面在開發時用 WISPProxy 的 `wispproxy --dev`：「設定 › 連線 › Wisp relay」填它的 `ws://…:8790/wisp/`（Wisp，跟模式 B 同一套程式；2026-12-03 起沒有另外的「開發用」連線方式） |
 | 測試 | `cargo test`（原生，用假裝置）；vitest；用 Playwright 的 WebKit 跑端對端測試（跟 Safari 接近，但不完全一樣） |
 | 部署 | 靜態網站（Cloudflare Pages 或 GitHub Pages）。公開的 Wisp 中繼放在子網域的 Cloudflare Worker |
 | relay 範本 | 在 WISPProxy：Go 用 build tag `no_sideinstall_template` 拿掉；Rust 的 `relay-config` 用 cargo feature `template-sideinstall` |

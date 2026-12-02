@@ -128,7 +128,7 @@ describe("StateStore", () => {
   it("writes and reads sealed records", async () => {
     const store = new StateStore(memoryKv());
     const s = defaultState();
-    s.connection.mode = "dev";
+    s.connection.mode = "wisp";
     const key = await withPassphrase(newVaultKey(), "pw", { iterations: 1000 });
     await store.writeSealed(await sealWithKey(toStoredForm(s), key));
     const rec = await store.read();

@@ -34,7 +34,7 @@
 
   const MANUAL = "__manual";
   const mode = $derived(app.state?.connection.mode);
-  const relayUrl = $derived(mode === "wisp" ? app.state?.connection.wispUrl : app.state?.connection.devUrl);
+  const relayUrl = $derived(mode === "wisp" ? app.state?.connection.wispUrl : undefined);
   let list = $state<PeerList | null>(null);
   let loading = $state(false);
   /** "auto": the list when the address is in it (or empty), else the text field. */

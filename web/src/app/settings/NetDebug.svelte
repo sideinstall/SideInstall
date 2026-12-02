@@ -14,7 +14,7 @@
   type Tool = "curl" | "ping" | "path" | "nc";
   const tools: Tool[] = ["curl", "ping", "path", "nc"];
   let tool = $state<Tool>("curl");
-  const mode = $derived(app.state?.connection.mode ?? "dev");
+  const mode = $derived(app.state?.connection.mode ?? "wisp");
   const tailnet = $derived(mode === "tailscale");
   let seq = 0;
   const sessionId = (kind: string) => `${kind}-${++seq}-${Date.now()}`;
@@ -201,7 +201,7 @@
     pathOut = `${t("net.path.note")}\n`;
     try {
       if (!tailnet) {
-        const relay = mode === "wisp" ? app.state?.connection.wispUrl : app.state?.connection.devUrl;
+        const relay = app.state?.connection.wispUrl;
         hop(t("net.path.page"));
         hop(t("net.path.relay", { relay: relayHost(relay ?? "") }));
         hop(t("net.path.target", { target: target.host }));
