@@ -1,9 +1,11 @@
 <script lang="ts">
   // Install an IPA from a file, a URL, or a source (#/install?url=…&source=…&bundle=…).
+  import { untrack } from "svelte";
   import { EngineCallError, errorText } from "../engine-client";
   import type { AppleCertificate, EntitlementWish, IpaInfo, ProgressEvent } from "../engine-client/protocol";
   import ProgressView from "../lib/ProgressView.svelte";
   import { t, type I18nKey } from "../lib/i18n";
+  import { asIsCheck, keepIdsReason } from "../lib/own-build";
   import { href } from "../lib/routes";
   import { app } from "../state/app-state.svelte";
   import type { AppRecord, IpaOrigin } from "../state/types";
@@ -14,7 +16,9 @@
     downloadIpa,
     entitlementOutlook,
     inspectIpa,
+    installAsIs,
     installIpa,
+    teamAppIds,
   } from "./actions";
 
   /** Above this, warn: Safari on iPhone may run out of memory signing it in one piece. */
@@ -35,6 +39,13 @@
   let extensionMode = $state<"own" | "share" | "remove">("own");
   let displayName = $state("");
   let increasedMemory = $state(false);
+  /** Keep the IPA's own identifiers (offered for the team's own build). */
+  let keepIds = $state(false);
+  /** Install it unchanged (offered when its own profile allows this iPhone). */
+  let asIs = $state(false);
+  /** The team's App ID identifiers; null until Apple answers (or when it can't). */
+  let teamIds = $state<ReadonlySet<string> | null>(null);
+  let teamIdsLookup: Promise<unknown> | null = null;
   let busy = $state(false);
   let progress = $state<ProgressEvent | null>(null);
   let failure = $state<string | null>(null);
@@ -46,6 +57,34 @@
   const apple = $derived(s ? appleForDevice(device) : null);
   const ready = $derived(!!s && connectionReady() && !!device && !!apple);
   const extensions = $derived(info ? info.bundles.filter((b) => b.kind === "app_extension") : []);
+  // A developer's own build (lib/own-build.ts): installed as it is, or signed
+  // again keeping its identifiers. Both are only offered when they apply.
+  const asIsState = $derived(info && device ? asIsCheck(info, device.udid) : null);
+  const asIsOn = $derived(asIs && !!asIsState?.ok);
+  const asIsReady = $derived(!!s && connectionReady() && !!device);
+  const keepReason = $derived(info && apple ? keepIdsReason(info, apple.teamId, teamIds) : null);
+  const keepOn = $derived(keepIds && !!keepReason);
+
+  // Which App IDs the team has: asked as the page opens, so it's known by
+  // the time an IPA is picked and nothing waits on it.
+  $effect(() => {
+    const account = apple;
+    teamIds = null;
+    if (!account || !connectionReady()) return;
+    let live = true;
+    // Only the account and the connection start a lookup: not its state,
+    // which the lookup itself updates.
+    const lookup = untrack(() => teamAppIds(account)).then(
+      (ids) => {
+        if (live) teamIds = ids;
+      },
+      () => {},
+    );
+    teamIdsLookup = lookup;
+    return () => {
+      live = false;
+    };
+  });
 
   async function load(b: Uint8Array, o: IpaOrigin) {
     failure = null;
@@ -54,6 +93,8 @@
     bytes = b;
     size = b.length;
     origin = o;
+    keepIds = false;
+    asIs = false;
     try {
       info = await inspectIpa(b);
       wishes = await entitlementOutlook(info, apple?.freeAccount ?? true).catch(() => []);
@@ -96,7 +137,7 @@
   }
 
   async function install(revokeSerial: string | null = null) {
-    if (!bytes || !origin) return;
+    if (!bytes || !origin || !info) return;
     busy = true;
     failure = null;
     certChoice = null;
@@ -104,12 +145,21 @@
     // The engine takes the buffer; keep a copy in case Apple asks to revoke and we retry.
     const copy = bytes.slice();
     try {
+      if (asIsOn) {
+        done = await installAsIs(copy, origin, info, (e) => (progress = e));
+        bytes = null;
+        info = null;
+        return;
+      }
+      // One request at a time with an Apple ID's state.
+      await teamIdsLookup;
       done = await installIpa(
         copy,
         origin,
         {
           removeExtensions: extensionMode === "remove",
           shareMainProfile: extensionMode === "share",
+          keepBundleIds: keepOn,
           displayName: displayName.trim() || null,
           increasedMemory,
           revokeSerial,
@@ -133,7 +183,7 @@
 </script>
 
 <div class="page-install">
-  {#if !ready}
+  {#if !ready && !(asIsOn && asIsReady)}
     <p class="card warn-card">{t("install.notReady")} <a href={href("apps")}>{t("install.seeSetup")}</a></p>
   {/if}
 
@@ -168,6 +218,27 @@
       {#if size > LARGE}
         <p class="warn">{t("install.large")}</p>
       {/if}
+      {#if asIsState?.ok}
+        <div class="own">
+          <label class="check">
+            <input type="checkbox" bind:checked={asIs} disabled={busy} />
+            <span>{t("install.asIs")}</span>
+          </label>
+          <p class="muted small">{t("install.asIsHint", { date: asIsState.expires ? new Date(asIsState.expires).toLocaleDateString() : "?" })}</p>
+        </div>
+      {:else if asIsState && (asIsState.why === "expired" || asIsState.why === "other_device")}
+        <p class="muted small">{t(`install.asIsNot.${asIsState.why}`)}</p>
+      {/if}
+      {#if !asIsOn}
+      {#if keepReason}
+        <div class="own">
+          <label class="check">
+            <input type="checkbox" bind:checked={keepIds} disabled={busy} />
+            <span>{t("install.keepIds", { id: info.bundles[0]?.bundle_id ?? "" })}</span>
+          </label>
+          <p class="muted small">{t(`install.keepIds.${keepReason}`)}</p>
+        </div>
+      {/if}
       {#if extensions.length}
         <fieldset class="choices">
           <legend>{t("install.extensions", { n: extensions.length })}</legend>
@@ -190,8 +261,9 @@
           <span class="caps-title">{t("install.caps")}</span>
           <ul>
             {#each wishes as w (w.name)}
-              <li class:warn={w.outlook !== "enable"}>
-                <strong>{w.name}</strong>: {t(`install.cap.${w.outlook}` as I18nKey)}
+              <li class:warn={w.outlook !== "enable" && !(keepOn && w.outlook === "app_groups")}>
+                <strong>{w.name}</strong>:
+                {keepOn && w.outlook === "app_groups" ? t("install.cap.app_groups_kept") : t(`install.cap.${w.outlook}` as I18nKey)}
               </li>
             {/each}
           </ul>
@@ -214,7 +286,8 @@
       {#if apple?.freeAccount}
         <p class="muted small">{t("install.freeLimits")}</p>
       {/if}
-      <button class="button" type="button" disabled={!ready || busy} onclick={() => install()}>
+      {/if}
+      <button class="button" type="button" disabled={!(asIsOn ? asIsReady : ready) || busy} onclick={() => install()}>
         {t("install.install", { device: device?.name ?? "iPhone" })}
       </button>
       {#if busy}
@@ -271,6 +344,11 @@
   .step {
     display: grid;
     gap: 12px;
+  }
+
+  .own {
+    display: grid;
+    gap: 4px;
   }
 
   h2,

@@ -64,6 +64,8 @@ export type EngineRequest = { id: number } & (
   | { method: "appleSignOut"; params: { state: string } }
   | { method: "appleCertificates"; params: { state: string; teamId: string } }
   | { method: "appleRevokeCertificate"; params: { state: string; teamId: string; serial: string } }
+  /** The identifiers of the team's App IDs. */
+  | { method: "appleAppIds"; params: { state: string; teamId: string } }
   | { method: "answerPrompt"; params: { promptId: number; answer: SecondFactorAnswer } }
   /** The main thread's answer to an `rtcOpen` event: the channel's port (transferred), or why not. */
   | { method: "rtcPort"; params: { requestId: number; port?: MessagePort; error?: string } }
@@ -81,6 +83,8 @@ export type EngineRequest = { id: number } & (
   | { method: "fetchBytes"; params: { url: string; op: string } }
   | { method: "fetchText"; params: { url: string } }
   | { method: "installApp"; params: { target: DeviceTarget; ipa: Uint8Array; request: InstallRequest; op: string } }
+  /** Uploads and installs an IPA as it is, signed by its developer (no Apple ID). */
+  | { method: "installAsIs"; params: { target: DeviceTarget; ipa: Uint8Array; name: string; op: string } }
   | { method: "refreshApp"; params: { target: DeviceTarget; request: RefreshRequest; op: string } }
 );
 
@@ -319,6 +323,24 @@ export interface IpaBundle {
   executable: string;
   entitlements: string | null;
   app_groups: string[];
+  /** The team its current signature names, if signed. */
+  team_id?: string | null;
+  /** Its embedded.mobileprovision: whether the IPA installs as it is. */
+  profile?: EmbeddedProfile | null;
+}
+
+/** What an IPA's own provisioning profile allows. */
+export interface EmbeddedProfile {
+  name: string | null;
+  team_ids: string[];
+  /** "TEAMID.com.example.app" or "TEAMID.*". */
+  application_identifier: string | null;
+  /** RFC 3339. */
+  expires: string | null;
+  /** UDIDs. */
+  devices: string[];
+  /** An enterprise profile: any device. */
+  all_devices: boolean;
 }
 
 /**
@@ -350,6 +372,8 @@ export interface IpaInfo {
   min_os: string | null;
   icon: string | null;
   bundles: IpaBundle[];
+  /** FairPlay-encrypted (an App Store IPA). */
+  encrypted?: boolean;
 }
 
 export interface InstallRequest {
@@ -364,6 +388,8 @@ export interface InstallRequest {
   removeExtensions: boolean;
   /** Extensions without App IDs of their own: signed with the main app's profile. */
   shareMainProfile?: boolean;
+  /** Every bundle keeps the IPA's own identifier (the team's own build). */
+  keepBundleIds?: boolean;
   displayName?: string | null;
   increasedMemory: boolean;
   /** Capabilities only paid teams get aren't asked for. */
@@ -390,6 +416,8 @@ export interface InstallResult {
     removedExtensions: string[];
     /** The extensions were signed with the main app's profile. */
     sharesMainProfile?: boolean;
+    /** The IPA's own identifiers were kept. */
+    keepsBundleIds?: boolean;
     /** The capabilities its entitlements asked for, and what came of them. */
     capabilities?: CapabilityResult[];
     expires: string | null;
@@ -495,6 +523,7 @@ export interface EngineResults {
   appleSignOut: string;
   appleCertificates: { state: string; certificates: AppleCertificate[] };
   appleRevokeCertificate: string;
+  appleAppIds: { state: string; appIds: string[] };
   answerPrompt: null;
   rtcPort: null;
   encodeQr: string | null;
@@ -506,5 +535,6 @@ export interface EngineResults {
   fetchBytes: Uint8Array;
   fetchText: string;
   installApp: InstallResult;
+  installAsIs: null;
   refreshApp: RefreshResult;
 }

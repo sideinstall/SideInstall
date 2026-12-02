@@ -101,6 +101,13 @@ export interface AppRecord {
   removedExtensions: string[];
   /** Its extensions have no App IDs of their own: they use the main app's profile. */
   sharesMainProfile?: boolean;
+  /** It kept the IPA's own identifiers (the team's own build), no team ID appended. */
+  keepsBundleIds?: boolean;
+  /**
+   * Installed as it was, with its developer's signature and profile: no App
+   * IDs, no certificate of ours, and no refresh here.
+   */
+  asIs?: boolean;
   /**
    * The capabilities its entitlements asked for at the last install, and
    * what came of them ("enabled", or why it goes without).

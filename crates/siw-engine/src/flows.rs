@@ -34,6 +34,8 @@ const MACHINE_NAME: &str = "Sideinstall Web";
 /// Feature key that turns on App Groups for an App ID.
 const APP_GROUPS_FEATURE: &str = "APG3427HIY";
 const INCREASED_MEMORY: &str = "com.apple.developer.kernel.increased-memory-limit";
+/// The App Groups capability's name (siw_apple::capabilities), for reports.
+const APP_GROUPS: &str = "App Groups";
 
 // ---------------------------------------------------------------- transport
 
@@ -193,6 +195,25 @@ pub async fn apple_certificates(internet: JsDialer, state: String, team_id: Stri
     }
 }
 
+/// The identifiers of the team's App IDs (whether an IPA's own ones are the
+/// team's: the install page offers keeping them). Resolves `{state, appIds}`.
+#[wasm_bindgen(js_name = appleAppIds)]
+pub async fn apple_app_ids(internet: JsDialer, state: String, team_id: String) -> Result<String, JsValue> {
+    let http = http_client(internet);
+    let mut state = parse_state(&state)?;
+    let ids = {
+        let mut dev = Developer::new(&http, &mut state, &team_id);
+        dev.app_ids().await.map_err(|e| apple_error("app_ids", e))
+    };
+    match ids {
+        Ok(ids) => {
+            let ids: Vec<&str> = ids.iter().map(|a| a.identifier.as_str()).collect();
+            Ok(json!({ "state": state_text(&state), "appIds": ids }).to_string())
+        }
+        Err(e) => Err(keep(e, &state)),
+    }
+}
+
 #[wasm_bindgen(js_name = appleRevokeCertificate)]
 pub async fn apple_revoke_certificate(internet: JsDialer, state: String, team_id: String, serial: String) -> Result<String, JsValue> {
     let http = http_client(internet);
@@ -337,6 +358,12 @@ pub struct InstallRequest {
     /// accounts' App IDs (10 a week).
     #[serde(default)]
     pub share_main_profile: bool,
+    /// Every bundle keeps the IPA's own identifier (the developer installing
+    /// their own build): App IDs the team already has are used as they are,
+    /// others are registered, and Apple refuses an identifier another team
+    /// owns. App groups are the ones the entitlements name.
+    #[serde(default)]
+    pub keep_bundle_ids: bool,
     #[serde(default)]
     pub display_name: Option<String>,
     #[serde(default)]
@@ -408,6 +435,44 @@ fn group_for(original_main: &str, team: &str, info: &siw_sign::IpaInfo) -> Optio
         return Some(format!("group.{original_main}.{team}"));
     }
     None
+}
+
+/// Keeping the identifiers: each App ID (bundle path → its paths' groups)
+/// gets the app groups its bundles' entitlements name, made on the team
+/// when it has none by that name. Err: what Apple said last, for the report.
+async fn assign_own_groups(
+    dev: &mut Developer<'_>,
+    app_ids: &HashMap<String, AppId>,
+    asked: &BTreeMap<String, Vec<String>>,
+    app_name: &str,
+) -> Result<(), String> {
+    let mut on_team = dev.app_groups().await.map_err(|e| e.to_string())?;
+    let mut failed = None;
+    for (path, wanted) in asked {
+        let mut groups = vec![];
+        for id in wanted {
+            match on_team.iter().find(|g| &g.identifier == id) {
+                Some(g) => groups.push(g.clone()),
+                None => match dev.add_app_group(id, &format!("{app_name} group")).await {
+                    Ok(g) => {
+                        on_team.push(g.clone());
+                        groups.push(g);
+                    }
+                    Err(e) => {
+                        tracing::warn!("app group {id} refused: {e}");
+                        failed = Some(e.to_string());
+                    }
+                },
+            }
+        }
+        if !groups.is_empty()
+            && let Err(e) = dev.assign_app_groups(&app_ids[path], &groups).await
+        {
+            tracing::warn!("app groups for {path} refused: {e}");
+            failed = Some(e.to_string());
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 fn random_password() -> String {
@@ -525,7 +590,7 @@ impl DeviceSession {
                 device::device_bundle_ids(&mut s).await?
             };
 
-            let (identity, cert_record, app_ids, profiles, ids, group, refused) = {
+            let (identity, cert_record, app_ids, profiles, ids, group, own_groups, refused) = {
                 let mut dev = Developer::new(&http, &mut state, &team);
 
                 emit(&on_event, json!({ "stage": "device" }));
@@ -541,15 +606,20 @@ impl DeviceSession {
 
                 emit(&on_event, json!({ "stage": "app_ids" }));
                 let existing = dev.app_ids().await.map_err(|e| apple_error("app_ids", e))?;
-                let mut main_new = req
-                    .previous
-                    .as_ref()
-                    .and_then(|p| p.get(&main.path).cloned())
-                    .unwrap_or_else(|| new_identifier(&main.bundle_id, &team));
-                if req.previous.is_none() && existing.iter().any(|a| a.identifier == main_new) {
-                    main_new = fresh_identifier(&main.bundle_id, &team, &on_device);
-                }
-                let ids = identifiers(&apps, &main, &main_new, req.previous.as_ref());
+                let keep_ids = req.keep_bundle_ids;
+                let ids = if keep_ids {
+                    apps.iter().map(|b| (b.path.clone(), b.bundle_id.clone())).collect()
+                } else {
+                    let mut main_new = req
+                        .previous
+                        .as_ref()
+                        .and_then(|p| p.get(&main.path).cloned())
+                        .unwrap_or_else(|| new_identifier(&main.bundle_id, &team));
+                    if req.previous.is_none() && existing.iter().any(|a| a.identifier == main_new) {
+                        main_new = fresh_identifier(&main.bundle_id, &team, &on_device);
+                    }
+                    identifiers(&apps, &main, &main_new, req.previous.as_ref())
+                };
                 // The bundles that get an App ID and a profile of their own.
                 let own: Vec<&siw_sign::BundleInfo> = if req.share_main_profile {
                     vec![&main]
@@ -570,6 +640,11 @@ impl DeviceSession {
                                     step_error("app_ids", "app_id_limit", format!(
                                         "Apple has no App ID left this week for {name}. Sharing the main app's profile \
                                          with the extensions, or removing them, needs fewer. ({text})"
+                                    ))
+                                } else if keep_ids && text.contains("not available") {
+                                    step_error("app_ids", "bundle_id_taken", format!(
+                                        "Apple won't register {new_id} for this team: another team owns it. \
+                                         Install it without keeping the bundle ID. ({text})"
                                     ))
                                 } else {
                                     apple_error("app_ids", e)
@@ -639,7 +714,9 @@ impl DeviceSession {
                     }
                 }
 
-                let group = group_for(&main.bundle_id, &team, &info);
+                // Our group for apps that read ALTAppGroups; none when the
+                // identifiers are kept (their groups are the developer's).
+                let group = if keep_ids { None } else { group_for(&main.bundle_id, &team, &info) };
                 if let Some(group_id) = &group {
                     let groups = dev.app_groups().await.map_err(|e| apple_error("app_groups", e))?;
                     let group_obj = match groups.into_iter().find(|g| &g.identifier == group_id) {
@@ -660,6 +737,28 @@ impl DeviceSession {
                             .map_err(|e| apple_error("app_groups", e))?;
                     }
                 }
+                // Keeping the identifiers: the groups the entitlements name,
+                // on the App IDs whose bundles ask for them.
+                let mut own_groups = false;
+                if keep_ids {
+                    let mut asked: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                    for b in &apps {
+                        let on = if app_ids.contains_key(&b.path) { &b.path } else { &main.path };
+                        let list = asked.entry(on.clone()).or_default();
+                        for g in &b.app_groups {
+                            if !list.contains(g) {
+                                list.push(g.clone());
+                            }
+                        }
+                    }
+                    asked.retain(|_, list| !list.is_empty());
+                    if !asked.is_empty() {
+                        own_groups = true;
+                        if let Err(why) = assign_own_groups(&mut dev, &app_ids, &asked, &info.name).await {
+                            refused.insert(APP_GROUPS.into(), why);
+                        }
+                    }
+                }
 
                 emit(&on_event, json!({ "stage": "profiles" }));
                 let mut profiles: HashMap<String, Vec<u8>> = HashMap::new();
@@ -667,7 +766,7 @@ impl DeviceSession {
                     let profile = dev.profile(&app_ids[&b.path]).await.map_err(|e| apple_error("profiles", e))?;
                     profiles.insert(b.path.clone(), profile.data);
                 }
-                (identity, cert_record, app_ids, profiles, ids, group, refused)
+                (identity, cert_record, app_ids, profiles, ids, group, own_groups, refused)
             };
 
             emit(&on_event, json!({ "stage": "signing" }));
@@ -717,7 +816,7 @@ impl DeviceSession {
                     (wanted, siw_sign::profile_entitlements(profile).unwrap_or_default())
                 })
                 .collect();
-            let capabilities = entitlements::report(&asked, req.free_account, &refused, group.is_some());
+            let capabilities = entitlements::report(&asked, req.free_account, &refused, group.is_some() || own_groups);
             for c in capabilities.iter().filter(|c| c.outcome != "enabled") {
                 tracing::info!("without {} ({}): {}", c.name, c.entitlement, c.outcome);
             }
@@ -742,6 +841,7 @@ impl DeviceSession {
                         "bundleIds": ids,
                         "removedExtensions": removed,
                         "sharesMainProfile": req.share_main_profile && apps.len() > 1,
+                        "keepsBundleIds": req.keep_bundle_ids,
                         "capabilities": capabilities,
                         "expires": expires,
                         "certSerial": cert_record["serial"],

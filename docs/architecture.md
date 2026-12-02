@@ -209,6 +209,9 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
   - 保留，各用一個 App ID（原本的做法）。
   - 保留，共用主程式的描述檔：跟 SideStore 0.6.2 的「Use Main Profile」一樣（SideStore #1012、#1013，AltSign 改成接受 bundle id 不符的描述檔）。只註冊主程式的 App ID；擴充功能的 bundle id 照樣改成「主程式新 ID.後綴」，但嵌入主程式的描述檔、用它的 entitlement 原樣簽（`application-identifier` 是主程式的），所以在 iOS 看來是主程式的身分。紀錄存 `sharesMainProfile`；只換描述檔的續簽本來就只要主程式的 App ID。
   - 移除。
+- **bundle ID**：預設每個 bundle ID 都加上團隊 ID（`com.example.app` → `com.example.app.TEAMID`，擴充功能跟著主程式），跟 SideStore 一樣。開發者裝自己的 build 時，安裝頁在條件成立時多兩個選項（2026-12-02，`web/src/lib/own-build.ts`）。條件在選好 IPA、本機解析時就知道（team 的 App ID 清單在打開安裝頁時就先問 Apple），不會在按下安裝前多一段等待：
+  - **不重簽，直接安裝**：每個 app 和擴充功能裡的 `embedded.mobileprovision` 都包含這台 iPhone 的 UDID（或是企業描述檔）、還沒過期、App ID 對得上，就是 Development、Ad Hoc 或企業版匯出的 IPA。直接用 AFC 上傳、installation_proxy 安裝，不用 Apple ID，也不佔 App ID。憑證有沒有被撤銷這裡查不到，要等 iOS 安裝時擋。紀錄存 `asIs`，不能在這裡續簽，到期前要裝新的 build。IPA 有描述檔但沒包含這台或過期時，只顯示原因。
+  - **保留原 bundle ID**：團隊已經有主程式的 App ID（例如在租來的 Mac 上用同一個 Apple ID 讓 Xcode 自動簽過），或 IPA 的簽章（entitlement 的 team ID，或內嵌描述檔的 TeamIdentifier）是這個團隊，就可以勾。勾了以後每個 bundle 都用 IPA 原本的 ID：團隊有的 App ID 直接沿用，沒有的就註冊；別的團隊擁有的 ID，Apple 會拒絕（`bundle_id_taken`），安裝失敗。App group 用 entitlement 寫的那些（團隊沒有就建立、指派給要它的 App ID），不建給 SideStore 類 App 用的 `ALTAppGroups` group。手機上已經有同 ID 的 App 會原地更新，資料保留。紀錄存 `keepsBundleIds`，重裝時照樣保留。
 - **權限（entitlement）**（2026-12-02）：簽章裡的 entitlement 一律來自描述檔，IPA 自己宣告的只拿來對照。
   - 安裝前，engine 的 `entitlementOutlook` 列出 IPA 要的 capability 和這個團隊拿不拿得到（`siw-apple` 的 `capabilities.rs`），安裝頁先顯示。
   - 安裝時自動在 App ID 上打開：免費帳號開得了的（Apple「Supported capabilities (iOS)」表的免費欄：HealthKit、HomeKit、Inter-App Audio、Wireless Accessory Configuration、Data Protection，加上 Increased Memory Limit），付費帳號再加 Network Extensions、Personal VPN、推播、Associated Domains、Siri 等。順序是 Increased Memory Limit（v1 API）、`updateAppId` 的 feature、App Groups。Apple 拒絕的只記下來，照樣安裝。

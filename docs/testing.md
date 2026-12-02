@@ -226,3 +226,12 @@ relay 那台的防火牆擋掉所有連入的 UDP 時（例如 Windows 防火牆
 4. `fake_iphone 127.0.0.1:50890 --pin-file <檔案>`，把配對碼寫進檔案，應該跑到 M4（`missing string field remotepairing_udid`）。socat 配對一次就結束。
 
 2026-12-01 在內建瀏覽器上跑到 M4。真的在 iPhone 上用發包 App 和 socat 還沒測過。
+
+## 18. 開發者自己的 build（直接安裝、保留原 bundle ID）
+
+選項出不出現由 `lib/own-build.ts` 決定，`own-build.test.ts` 涵蓋各種描述檔（這台、別台、過期、萬用 App ID、企業版、沒簽名）和團隊判斷。IPA 的 team ID 和內嵌描述檔由 `siw-sign` 的 `inspect` 讀出，`cargo test -p siw-sign` 有測。
+
+畫面可以不接 iPhone 在內建瀏覽器看：用 `siw-sign` 的測試工具簽一個 IPA，內嵌的描述檔加上 `ProvisionedDevices`（假 UDID）和 `ExpirationDate`，bundle ID 保留原本的；在開發用網站的主控台用 `import('/src/state/app-state.svelte.ts')` 暫時加一支同 UDID 的裝置和一個同團隊的 Apple ID（不要存），到「安裝」頁用 `DataTransfer` 把 IPA 放進檔案欄位。
+
+- 2026-12-02 內建瀏覽器：兩個選項都出現；勾「不重簽，直接安裝」後重簽的選項收起來，沒有 Apple ID 也能按安裝；UDID 換掉後只剩「描述檔沒有包含這台 iPhone」的說明；App 頁的原樣安裝紀錄沒有續簽按鈕。
+- 還沒在 iPhone 上測：直接安裝 Development／Ad Hoc 匯出的 IPA，以及保留原 bundle ID 重簽（沿用 Xcode 註冊的 App ID、註冊新的、別的團隊擁有時 Apple 的錯誤訊息是否含 "not available"、App group 的建立和指派）。

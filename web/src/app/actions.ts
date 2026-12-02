@@ -15,6 +15,7 @@ import type {
   NetworkPeer,
 } from "../engine-client/protocol";
 import { t } from "../lib/i18n";
+import { asIsCheck } from "../lib/own-build";
 import { app, saveState } from "../state/app-state.svelte";
 import { adoptedRecord, findSignedApps, liveSerials, type FoundApp } from "../state/adopt";
 import type { AppleRecord, AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
@@ -429,6 +430,8 @@ export interface InstallOptions {
   removeExtensions: boolean;
   /** Keep the extensions but give them no App IDs: they use the main app's profile. */
   shareMainProfile?: boolean;
+  /** Keep the IPA's own identifiers (lib/own-build.ts). */
+  keepBundleIds?: boolean;
   displayName: string | null;
   increasedMemory: boolean;
   /** Set when Apple had no room for a certificate and the user picked one to revoke. */
@@ -452,7 +455,15 @@ export async function installIpa(
 
   const info = await inspectIpa(ipa);
   const main = info.bundles.find((b) => b.kind === "app");
-  const previous = s.apps.find((a) => a.deviceId === device.id && main && a.originalBundleId === main.bundle_id);
+  const keepIds = !!options.keepBundleIds;
+  // The same app installed before: with its own identifiers, the record of
+  // that identifier; else the renamed one, whose identifiers it keeps.
+  const previous = s.apps.find(
+    (a) =>
+      a.deviceId === device.id &&
+      main &&
+      (keepIds ? a.bundleId === main.bundle_id : a.originalBundleId === main.bundle_id && !a.keepsBundleIds && !a.asIs),
+  );
   const request: InstallRequest = {
     apple: apple.engineState,
     teamId: apple.teamId,
@@ -460,9 +471,10 @@ export async function installIpa(
     deviceName: device.name,
     certificate: apple.certificate ? { p12: apple.certificate.p12, password: apple.certificate.p12Password } : null,
     revokeSerial: options.revokeSerial ?? null,
-    previous: previous ? previousBundleIds(previous) : null,
+    previous: previous && !keepIds ? previousBundleIds(previous) : null,
     removeExtensions: options.removeExtensions,
     shareMainProfile: !options.removeExtensions && !!options.shareMainProfile,
+    keepBundleIds: keepIds,
     displayName: options.displayName,
     increasedMemory: options.increasedMemory,
     freeAccount: apple.freeAccount,
@@ -475,8 +487,81 @@ export async function installIpa(
       .catch((e) => keepAppleState(e, apple.email));
   } finally {
     done();
+    // It may have registered App IDs.
+    appIdLists.clear();
   }
   return recordInstall(result, device, origin, options, previous, apple);
+}
+
+/** The team's App ID identifiers, per Apple ID and team, for a few minutes. */
+const appIdLists = new Map<string, { at: number; ids: Promise<ReadonlySet<string>> }>();
+const APP_ID_LIST_MS = 5 * 60_000;
+
+/** The identifiers of the App IDs on `apple`'s team (whether an IPA's own identifiers are the team's). */
+export function teamAppIds(apple: AppleRecord): Promise<ReadonlySet<string>> {
+  const key = `${apple.email}\n${apple.teamId}`;
+  const hit = appIdLists.get(key);
+  if (hit && Date.now() - hit.at < APP_ID_LIST_MS) return hit.ids;
+  const ids = engine
+    .call("appleAppIds", { state: apple.engineState, teamId: apple.teamId })
+    .then(async (r) => {
+      apple.engineState = r.state;
+      await saveState();
+      return new Set(r.appIds) as ReadonlySet<string>;
+    })
+    .catch((e) => {
+      appIdLists.delete(key);
+      return keepAppleState(e, apple.email);
+    });
+  appIdLists.set(key, { at: Date.now(), ids });
+  return ids;
+}
+
+/**
+ * Installs `ipa` on the current device as it is, with its developer's
+ * signature: its own profiles must already let it on this iPhone
+ * (lib/own-build.ts). No Apple ID; the record can't be refreshed.
+ */
+export async function installAsIs(
+  ipa: Uint8Array,
+  origin: IpaOrigin,
+  info: IpaInfo,
+  onProgress: (e: ProgressEvent) => void,
+): Promise<AppRecord> {
+  const s = state();
+  const device = currentDevice();
+  if (!device) throw new Error("No device: add one on the Devices page.");
+  const main = info.bundles[0];
+  const check = asIsCheck(info, device.udid);
+  if (!main || !check?.ok) throw new Error(`${info.name} can't be installed as it is on ${device.name}: its profile doesn't allow it.`);
+  await connectDevice(device);
+  const { op, done } = engine.operation(onProgress);
+  try {
+    await engine.call("installAsIs", { target: target(device), ipa, name: main.bundle_id, op }, [ipa.buffer]);
+  } finally {
+    done();
+  }
+  const previous = s.apps.find((a) => a.deviceId === device.id && a.bundleId === main.bundle_id);
+  const record: AppRecord = {
+    bundleId: main.bundle_id,
+    originalBundleId: main.bundle_id,
+    name: info.name,
+    version: info.short_version,
+    deviceId: device.id,
+    appIds: [],
+    removedExtensions: [],
+    asIs: true,
+    expires: check.expires ?? new Date(Date.now() + 365 * 86400_000).toISOString(),
+    certSerial: "",
+    origin,
+    icon: info.icon ?? previous?.icon,
+    installedAt: previous?.installedAt ?? nowIso(),
+    refreshedAt: nowIso(),
+    channel: previous?.channel,
+  };
+  s.apps = [...s.apps.filter((a) => !(a.deviceId === device.id && a.bundleId === record.bundleId)), record];
+  await saveState();
+  return record;
 }
 
 /** The previous install's bundle path → identifier map, from the record. */
@@ -511,6 +596,7 @@ async function recordInstall(
     appIds: r.app.appIds.map((a) => ({ identifier: a.identifier, appIdId: a.appIdId, expires: a.expires })),
     removedExtensions: r.app.removedExtensions,
     sharesMainProfile: r.app.sharesMainProfile || undefined,
+    keepsBundleIds: r.app.keepsBundleIds || undefined,
     capabilities: r.app.capabilities?.map((c) => ({ name: c.name, outcome: c.outcome, detail: c.detail })),
     expires: r.app.expires ?? new Date(Date.now() + 7 * 86400_000).toISOString(),
     certSerial: r.app.certSerial,
@@ -538,6 +624,7 @@ export type RefreshOutcome = "refreshed" | "reinstalled";
  * reinstalls over itself (its data stays).
  */
 export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) => void): Promise<RefreshOutcome> {
+  if (a.asIs) throw new Error(t("apps.asIsNoRefresh", { name: a.name }));
   const s = state();
   const device = s.devices.find((d) => d.id === a.deviceId);
   if (!device) throw new Error("That app's device was removed.");
@@ -594,6 +681,7 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
     {
       removeExtensions: a.removedExtensions.length > 0,
       shareMainProfile: a.sharesMainProfile,
+      keepBundleIds: a.keepsBundleIds,
       displayName: null,
       increasedMemory: false,
     },

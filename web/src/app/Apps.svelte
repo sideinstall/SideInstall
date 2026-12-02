@@ -39,7 +39,8 @@
   }
 
   async function refreshAll() {
-    for (const a of apps) {
+    // Apps installed as they were can't be refreshed here.
+    for (const a of apps.filter((x) => !x.asIs)) {
       await refresh(a);
     }
   }
@@ -105,6 +106,7 @@
             <strong>{a.name}</strong>
             <span class="muted">{a.version} · {a.bundleId}</span>
             {#if a.origin.kind === "device"}<span class="muted">{t("apps.foundNote")}</span>{/if}
+            {#if a.asIs}<span class="muted">{t("apps.asIs")}</span>{/if}
             <span class:warn={daysLeft(a.expires) <= 2} class:bad={daysLeft(a.expires) < 0}>{expiryText(a.expires)}</span>
             {#if busy === a.bundleId}
               <ProgressView event={progress} />
@@ -113,9 +115,11 @@
             {/if}
           </div>
           <div class="actions">
-            <button class="button small" type="button" disabled={!ready || busy !== null} onclick={() => refresh(a)}>
-              {t("apps.refresh")}
-            </button>
+            {#if !a.asIs}
+              <button class="button small" type="button" disabled={!ready || busy !== null} onclick={() => refresh(a)}>
+                {t("apps.refresh")}
+              </button>
+            {/if}
             <button class="button secondary small" type="button" disabled={busy !== null} onclick={() => forget(a)}>
               {t("apps.forget")}
             </button>

@@ -4,6 +4,7 @@
 
 import init, {
   DeviceSession,
+  appleAppIds,
   appleCertificates,
   appleRevokeCertificate,
   appleSignIn,
@@ -599,6 +600,8 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return appleSignOut(req.params.state);
     case "appleCertificates":
       return JSON.parse(await appleCertificates(dialer(), req.params.state, req.params.teamId));
+    case "appleAppIds":
+      return JSON.parse(await appleAppIds(dialer(), req.params.state, req.params.teamId));
     case "appleRevokeCertificate":
       return appleRevokeCertificate(dialer(), req.params.state, req.params.teamId, req.params.serial);
     case "answerPrompt":
@@ -652,6 +655,11 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return withSession(target, async (s) =>
         JSON.parse(await s.installApp(dialer(), ipa, JSON.stringify(request), progress(op))),
       );
+    }
+    case "installAsIs": {
+      const { target, ipa, name, op } = req.params;
+      await withSession(target, (s) => s.install(ipa, name, progress(op)));
+      return null;
     }
     case "refreshApp": {
       const { target, request, op } = req.params;

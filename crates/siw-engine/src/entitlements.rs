@@ -87,7 +87,8 @@ pub struct Granted {
 
 /// Compares what each bundle asked for with the entitlements of the profile
 /// it is signed with. `refused`: capability name → Apple's answer when
-/// turning it on failed. `groups`: whether the app got an app group of ours.
+/// turning it on failed. `groups`: whether the app got app groups (ours, or
+/// with the identifiers kept, the ones it names).
 pub fn report(
     asked: &[(Dictionary, Dictionary)],
     free_team: bool,
@@ -105,7 +106,10 @@ pub fn report(
             let has = profile.contains_key(key);
             let (outcome, detail) = match o {
                 Outlook::AppGroups if groups && has => ("enabled", None),
-                Outlook::AppGroups => ("app_groups", None),
+                Outlook::AppGroups => match refused.get(&name) {
+                    Some(why) => ("refused", Some(why.clone())),
+                    None => ("app_groups", None),
+                },
                 _ if has => ("enabled", None),
                 Outlook::Enable => match refused.get(&name) {
                     Some(why) => ("refused", Some(why.clone())),
@@ -182,6 +186,22 @@ mod tests {
             ("Push Notifications", "needs_paid"),
         ]);
         assert_eq!(r[2].detail.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn app_groups_of_a_kept_identifier() {
+        let groups = Value::Array(vec![Value::String("group.com.a".into())]);
+        let wanted = ent(&[("com.apple.security.application-groups", groups.clone())]);
+        let with = ent(&[("com.apple.security.application-groups", groups)]);
+        let outcome = |profile: &Dictionary, refused: &BTreeMap<String, String>, groups: bool| {
+            report(&[(wanted.clone(), profile.clone())], true, refused, groups)[0].outcome.clone()
+        };
+        let none = BTreeMap::new();
+        assert_eq!(outcome(&with, &none, true), "enabled");
+        assert_eq!(outcome(&with, &none, false), "app_groups");
+        let refused = BTreeMap::from([("App Groups".to_string(), "taken".to_string())]);
+        assert_eq!(outcome(&Dictionary::new(), &refused, true), "refused");
+        assert_eq!(outcome(&Dictionary::new(), &none, true), "app_groups");
     }
 
     #[test]

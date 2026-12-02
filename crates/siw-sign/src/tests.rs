@@ -131,6 +131,9 @@ fn inspects_an_ipa() {
     assert_eq!(info.bundles[0].app_groups, ["group.com.a"]);
     assert!(info.bundles[0].entitlements.as_deref().unwrap().contains("OLDTEAM.com.a"));
     assert_eq!(info.bundles[3].entitlements, None);
+    assert_eq!(info.bundles[0].team_id.as_deref(), Some("OLDTEAM"));
+    assert_eq!(info.bundles[3].team_id, None);
+    assert!(info.bundles.iter().all(|b| b.profile.is_none()));
     let png = info.icon_png.unwrap();
     assert_eq!(icons::tests::decode_plain(&png).pixels, icons::tests::pattern(120, 120).pixels);
     assert!(matches!(inspect_ipa(b"not a zip"), Err(crate::Error::NotAnIpa(_))));
@@ -227,6 +230,10 @@ fn signs_and_packs_an_app() {
     assert_eq!(again.bundles[0].bundle_id, "com.a.TEAMID1234");
     assert_eq!(again.bundles[0].app_groups, ["group.com.a.TEAMID1234"]);
     assert_eq!(again.bundles[2].bundle_id, "com.a.TEAMID1234.w");
+    assert_eq!(again.bundles[0].team_id.as_deref(), Some(TEAM));
+    let p = again.bundles[2].profile.as_ref().expect("the embedded profile");
+    assert_eq!(p.team_ids, [TEAM]);
+    assert_eq!(p.application_identifier.as_deref(), Some("TEAMID1234.com.a.TEAMID1234.w"));
     assert_eq!(again.name, "Alpha Signed");
     assert!(again.icon_png.is_some());
 

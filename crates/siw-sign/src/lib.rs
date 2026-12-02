@@ -121,6 +121,32 @@ pub struct BundleInfo {
     pub entitlements: Option<String>,
     /// App group identifiers those entitlements ask for.
     pub app_groups: Vec<String>,
+    /// The team the current signature's entitlements name
+    /// (com.apple.developer.team-identifier, else application-identifier's
+    /// prefix), if any.
+    #[serde(default)]
+    pub team_id: Option<String>,
+    /// Its embedded.mobileprovision, as far as installing the IPA unchanged
+    /// goes; none when it has none.
+    #[serde(default)]
+    pub profile: Option<EmbeddedProfile>,
+}
+
+/// What an IPA's own provisioning profile allows: whether the IPA installs
+/// on a device without being signed again (a development, ad hoc or
+/// enterprise build).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmbeddedProfile {
+    pub name: Option<String>,
+    pub team_ids: Vec<String>,
+    /// "TEAMID.com.example.app", or a wildcard ("TEAMID.*").
+    pub application_identifier: Option<String>,
+    /// RFC 3339.
+    pub expires: Option<String>,
+    /// UDIDs (ProvisionedDevices).
+    pub devices: Vec<String>,
+    /// ProvisionsAllDevices: an enterprise profile.
+    pub all_devices: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
