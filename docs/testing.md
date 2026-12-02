@@ -235,3 +235,22 @@ relay 那台的防火牆擋掉所有連入的 UDP 時（例如 Windows 防火牆
 
 - 2026-12-02 內建瀏覽器：兩個選項都出現；勾「不重簽，直接安裝」後重簽的選項收起來，沒有 Apple ID 也能按安裝；UDID 換掉後只剩「描述檔沒有包含這台 iPhone」的說明；App 頁的原樣安裝紀錄沒有續簽按鈕。
 - 還沒在 iPhone 上測：直接安裝 Development／Ad Hoc 匯出的 IPA，以及保留原 bundle ID 重簽（沿用 Xcode 註冊的 App ID、註冊新的、別的團隊擁有時 Apple 的錯誤訊息是否含 "not available"、App group 的建立和指派）。
+
+## 19. 兩種 mDNS 宣告（廣播、投送）
+
+`lib/announce-guess.ts` 的預設猜測、`lib/self-ip.ts` 讀 candidate、`lib/shortcut-ip.ts` 的捷徑網址和分頁交接都有單元測試。
+
+- 2026-12-03 內建瀏覽器（Chromium）：
+  - 「配對方式」下面多了「mDNS 宣告」，切到「投送」會出現 iPhone IP 欄位、相機和捷徑按鈕。
+  - 沒有相機權限時 `readSelfIp(false)` 回 `masked: true`。
+  - 開第二個分頁到 `#/devices?pair&selfip=192.168.1.23`：新分頁說已交回，原分頁的欄位填進了這個 IP。
+- iSH 探測程式（linux/386 的 Go，只送兩個位元組的 UDP，不是 DNS 封包）：
+  - 確認 Go 能不能在 iSH 裡跑、列網卡會不會失敗、預設路由的位址拿不拿得到；
+  - 確認送到自己 Wi-Fi IP 的 5353 和送到 224.0.0.251 各會怎樣；
+  - 確認自己連自己時對方看到的位址。
+  - 在 Mac 上（同樣是 XNU）跑過：連到自己的 Wi-Fi IP，對方看到的就是那個 Wi-Fi IP，不是 127.0.0.1。
+- 還沒在 iPhone 上測：
+  - 投送讓「設定」列出「與 Sideinstall Web 配對」：區網另一台 relay、iPad 的 Swift relay、iSH 裡的 relay；
+  - 真的 Safari 給相機權限後讀到的 IP；
+  - 捷徑在 iOS 上回來時開在哪個分頁；
+  - 「取得目前 IP 位址」開著 VPN 時給什麼。

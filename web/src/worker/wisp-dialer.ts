@@ -261,6 +261,8 @@ export interface WispStatus {
   mode?: string;
   lan?: boolean;
   exit?: { kind: string; node?: string; online?: boolean };
+  /** This session's two ends: the relay's address it came in on, and the page's (WISPProxy 0.3). */
+  session?: { relay_ip?: string; peer_ip?: string };
   [key: string]: unknown;
 }
 

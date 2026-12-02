@@ -34,7 +34,9 @@ import { bridgeDialer } from "./bridge-dialer";
 import { portTransport, wispDialer, wispDialerOver, type WispDialer, type WispUdpSocket } from "./wisp-dialer";
 import * as tailscale from "./tailscale-dialer";
 import type {
+  Announce,
   DeviceTarget,
+  Endpoints,
   EngineEvent,
   EngineRequest,
   EngineResponse,
@@ -274,9 +276,12 @@ const MDNS_GROUP = "224.0.0.251";
  * connection that does (a modified client, a Wisp relay on that LAN that can
  * listen, a local VPN of our own).
  */
-async function pairDirect(hostName: string): Promise<string> {
+async function pairDirect(hostName: string, announce: Announce): Promise<string> {
   const relay = currentWisp();
-  if (relay) return pairDirectWisp(relay, hostName);
+  if (relay) return pairDirectWisp(relay, hostName, announce);
+  if (announce.mode === "unicast") {
+    throw codeError("unsupported", "Tailscale in the page can't send to the iPhone's Wi-Fi address: announce to the mDNS group, or pair through a relay on the iPhone's Wi-Fi.");
+  }
   if (connection?.mode !== "tailscale" || !tailscaleStarted) {
     throw codeError("unsupported", "Direct pairing needs a connection that can listen for the iPhone: a Wisp relay with the socket extension, or Tailscale (Settings › Connection).");
   }
@@ -323,60 +328,124 @@ async function pairDirect(hostName: string): Promise<string> {
 
 /** Where the iPhone connects when the relay can have that port. */
 const DEVICE_PORT = 50890;
-/** Seconds a relay-sent announcement holds (it is repeated every 2 s). */
+/** Seconds a relay-sent announcement holds (it is repeated every second or two). */
 const ANNOUNCE_TTL = 120;
+/** How often an announcement is sent again: iOS takes a unicast one only within 2 s of asking. */
+const BROADCAST_EVERY_MS = 2000;
+const UNICAST_EVERY_MS = 1000;
+
+const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+/**
+ * The two ends of `relay`'s session (STATUS `session`), with the prefix of
+ * the relay's address from INTERFACES when it lists it. A relay without
+ * `session` (before WISPProxy 0.3) still gives the address the page came
+ * in on, from INTERFACES' "arrived".
+ */
+async function endpointsOf(relay: WispDialer): Promise<Endpoints> {
+  const out: Endpoints = { relay: true, relayIp: null, peerIp: null, relayPrefix: null };
+  if (await relay.hasInfo().catch(() => false)) {
+    const session = (await relay.status().catch(() => null))?.session;
+    out.relayIp = typeof session?.relay_ip === "string" ? session.relay_ip : null;
+    out.peerIp = typeof session?.peer_ip === "string" ? session.peer_ip : null;
+  }
+  if (await relay.hasSockets().catch(() => false)) {
+    const list = await relay.interfaces().catch(() => []);
+    for (const iface of list) {
+      for (const cidr of iface.addrs) {
+        const [ip, prefix] = cidr.split("/");
+        if (!IPV4.test(ip)) continue;
+        if (out.relayIp ? ip === out.relayIp : iface.arrived) {
+          out.relayIp = ip;
+          out.relayPrefix = Number(prefix) || null;
+        }
+      }
+    }
+  }
+  return out;
+}
 
 /**
  * Direct through a Wisp relay with the socket extension: the relay's host
- * listens for the iPhone and sends the announcement on each of its LAN
- * interfaces, each with that interface's own address, all through generic
- * listen and UDP operations its rules allow.
+ * listens for the iPhone and sends the announcement, through generic listen
+ * and UDP operations its rules allow. "broadcast": to the mDNS group on
+ * each of its LAN interfaces, each with that interface's own address.
+ * "unicast": to the iPhone's Wi-Fi address (`announce.target`), with the
+ * relay's address on this connection (STATUS `session`) in it, so it works
+ * from a relay that can't send multicast or list its interfaces (iSH).
  */
-async function pairDirectWisp(relay: WispDialer, hostName: string): Promise<string> {
+async function pairDirectWisp(relay: WispDialer, hostName: string, announce: Announce): Promise<string> {
   const onEvent = (json: string) => emit({ type: "pairing", event: JSON.parse(json) });
   if (!(await relay.hasSockets())) {
     throw codeError("unsupported", "This relay can't listen or send UDP: it needs WISPProxy with the socket extension and allow.listen / allow.udp rules.");
   }
-  const usable = (await relay.interfaces())
-    .filter((i) => i.lan)
-    .map((i) => ({
-      name: i.name,
-      arrived: i.arrived === true,
-      ipv4: i.addrs.map((a) => a.split("/")[0]).filter((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)),
-    }))
-    .filter((i) => i.ipv4.length > 0);
-  if (usable.length === 0) throw codeError("no_lan", "The relay's host has no LAN interface (up, multicast, with a private IPv4) to announce on.");
-  // The network this page came in from is the iPhone's (when the page runs
-  // on it): announce there only. Otherwise (a tailnet, a reverse proxy) on
-  // every LAN interface.
-  const arrived = usable.filter((i) => i.arrived);
-  const lan = arrived.length > 0 ? arrived : usable;
+  const unicast = announce.mode === "unicast";
+  const target = announce.target?.trim() ?? "";
+  if (unicast && !IPV4.test(target)) {
+    throw codeError("no_target", "Unicast announcing needs the iPhone's Wi-Fi IPv4 address.");
+  }
+  // Where each announcement goes, and the relay's address it names.
+  let sends: Array<{ name: string; address: string; dest: string }>;
+  if (unicast) {
+    const ends = await endpointsOf(relay);
+    if (!ends.relayIp || !IPV4.test(ends.relayIp)) {
+      throw codeError("no_relay_ip", "The relay didn't say its address on this connection (it needs WISPProxy 0.3 or later, or the Swift relay of the same time): announce to the mDNS group instead.");
+    }
+    sends = [{ name: "", address: ends.relayIp, dest: target }];
+  } else {
+    const usable = (await relay.interfaces())
+      .filter((i) => i.lan)
+      .map((i) => ({
+        name: i.name,
+        arrived: i.arrived === true,
+        ipv4: i.addrs.map((a) => a.split("/")[0]).filter((a) => IPV4.test(a)),
+      }))
+      .filter((i) => i.ipv4.length > 0);
+    if (usable.length === 0) throw codeError("no_lan", "The relay's host has no LAN interface (up, multicast, with a private IPv4) to announce on.");
+    // The network this page came in from is the iPhone's (when the page runs
+    // on it): announce there only. Otherwise (a tailnet, a reverse proxy) on
+    // every LAN interface.
+    const arrived = usable.filter((i) => i.arrived);
+    sends = (arrived.length > 0 ? arrived : usable).map((i) => ({ name: i.name, address: i.ipv4[0], dest: MDNS_GROUP }));
+  }
 
   const listener = await relay.listen("", DEVICE_PORT).catch(() => relay.listen("", 0));
-  const sockets: Array<{ udp: WispUdpSocket; announce: Uint8Array; goodbye: Uint8Array }> = [];
+  const sockets: Array<{ udp: WispUdpSocket; dest: string; announce: Uint8Array; goodbye: Uint8Array }> = [];
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
-    const prepared = JSON.parse(pairPrepare(hostName, lan[0].ipv4[0], listener.port)) as { identity: string };
-    for (const iface of lan) {
+    const prepared = JSON.parse(pairPrepare(hostName, sends[0].address, listener.port)) as { identity: string };
+    for (const send of sends) {
       // A short TTL: if this page is closed, nothing sends the goodbye.
-      const packets = JSON.parse(pairPackets(prepared.identity, iface.ipv4[0], listener.port, ANNOUNCE_TTL)) as {
+      const packets = JSON.parse(pairPackets(prepared.identity, send.address, listener.port, ANNOUNCE_TTL)) as {
         announce: string;
         goodbye: string;
       };
       const udp = await relay.udp("", 0);
-      udp.setMulticastInterface(iface.name);
-      udp.setMulticastTtl(255);
-      sockets.push({ udp, announce: decodeBase64(packets.announce), goodbye: decodeBase64(packets.goodbye) });
+      if (!unicast) {
+        udp.setMulticastInterface(send.name);
+        udp.setMulticastTtl(255);
+      }
+      sockets.push({ udp, dest: send.dest, announce: decodeBase64(packets.announce), goodbye: decodeBase64(packets.goodbye) });
     }
-    const announceAll = () =>
-      Promise.all(sockets.map((s) => s.udp.sendTo(MDNS_GROUP, 5353, s.announce)));
+    const announceAll = () => Promise.all(sockets.map((s) => s.udp.sendTo(s.dest, 5353, s.announce)));
     try {
       await announceAll();
     } catch (e) {
-      throw codeError("mdns_failed", `The relay didn't send the mDNS announcement: ${e instanceof Error ? e.message : String(e)}`);
+      const why = e instanceof Error ? e.message : String(e);
+      throw codeError(
+        "mdns_failed",
+        unicast
+          ? `The relay didn't send the announcement to ${target}:5353 (its rules must allow UDP to local addresses on port 5353: WISPProxy 0.3's pairing template does): ${why}`
+          : `The relay didn't send the mDNS announcement: ${why}`,
+      );
     }
-    timer = setInterval(() => void announceAll().catch(() => {}), 2000);
-    emit({ type: "log", line: `announcing on the relay's ${lan.map((i) => i.name).join(", ")}; the iPhone connects to port ${listener.port}` });
+    timer = setInterval(() => void announceAll().catch(() => {}), unicast ? UNICAST_EVERY_MS : BROADCAST_EVERY_MS);
+    emit({
+      type: "log",
+      line: unicast
+        ? `announcing to ${target}:5353 every second, as ${sends[0].address}; the iPhone connects to port ${listener.port}`
+        : `announcing on the relay's ${sends.map((s) => s.name).join(", ")}; the iPhone connects to port ${listener.port}`,
+    });
     onEvent(JSON.stringify({ stage: "advertising", helper: "relay", hostName }));
     const accepted = await withTimeout(listener.accept(), WAIT_DEVICE_MS, "the iPhone");
     clearInterval(timer);
@@ -385,7 +454,7 @@ async function pairDirectWisp(relay: WispDialer, hostName: string): Promise<stri
   } finally {
     clearInterval(timer);
     for (const s of sockets) {
-      await s.udp.sendTo(MDNS_GROUP, 5353, s.goodbye).catch(() => {});
+      await s.udp.sendTo(s.dest, 5353, s.goodbye).catch(() => {});
       s.udp.close();
     }
     listener.close();
@@ -547,10 +616,10 @@ async function handle(req: EngineRequest): Promise<unknown> {
     }
     case "pairViaRelay": {
       // Its own connection, beside the page's: a pairing relay connects nowhere for us.
-      const { link, hostName } = req.params;
+      const { link, hostName, announce } = req.params;
       const relay = wispDialerOver(async () => portTransport(await requestRtcPort(link)), "the pairing relay (WebRTC)");
       try {
-        return JSON.parse(await pairDirectWisp(relay, hostName));
+        return JSON.parse(await pairDirectWisp(relay, hostName, announce ?? { mode: "broadcast" }));
       } finally {
         relay.cancel();
       }
@@ -565,7 +634,7 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return JSON.parse(await pairRaw(dialer(), identity, host, port, "", onEvent));
     }
     case "pairDirect":
-      return JSON.parse(await pairDirect(req.params.hostName));
+      return JSON.parse(await pairDirect(req.params.hostName, req.params.announce ?? { mode: "broadcast" }));
     case "decodeQr": {
       const { width, height, luma } = req.params;
       return decodeQr(width, height, luma) ?? null;
@@ -641,6 +710,20 @@ async function handle(req: EngineRequest): Promise<unknown> {
       const relay = currentWisp();
       if (!relay || !(await relay.hasInfo().catch(() => false))) return null;
       return relay.status();
+    }
+    case "relayEndpoints": {
+      const { link } = req.params;
+      if (link) {
+        const relay = wispDialerOver(async () => portTransport(await requestRtcPort(link)), "the relay (WebRTC)");
+        try {
+          return await endpointsOf(relay);
+        } finally {
+          relay.cancel();
+        }
+      }
+      const relay = currentWisp();
+      if (!relay) return { relay: false, relayIp: null, peerIp: null, relayPrefix: null };
+      return endpointsOf(relay);
     }
     case "inspectIpa":
       return JSON.parse(inspectIpa(req.params.bytes));

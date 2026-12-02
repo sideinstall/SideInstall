@@ -14,9 +14,16 @@
   // - Direct: the page's own connection listens and sends the announcement
   //   (a Wisp relay with the socket extension, or Tailscale: worker's
   //   pairDirect).
+  // Each way announces in one of two modes (lib/announce-guess.ts): to the
+  // mDNS group, or straight to the iPhone's Wi-Fi address. The default is
+  // guessed from what the relay says about the connection and the iPhone's
+  // address if the page has it (camera, shortcut, typed).
   import { untrack } from "svelte";
   import { engine, EngineCallError } from "../engine-client";
-  import type { PairResult, PairingEvent, PreparedPairing } from "../engine-client/protocol";
+  import type { AnnounceMode, Endpoints, PairResult, PairingEvent, PreparedPairing } from "../engine-client/protocol";
+  import { guessAnnounce } from "../lib/announce-guess";
+  import { isIpv4, readSelfIp } from "../lib/self-ip";
+  import { handOver, listen as listenSelfIp, returnUrl, runUrl, selfIpInHash, SHORTCUT_NAME, withoutSelfIp } from "../lib/shortcut-ip";
   import { formatHostPort, parseHostPort } from "../lib/host-port";
   import { parseRelayLink } from "../lib/relay-rtc";
   import { t, type I18nKey } from "../lib/i18n";
@@ -67,6 +74,10 @@
     // Not again on reload: from then on the field keeps what's in it.
     history.replaceState(null, "", "#/devices?add");
   }
+
+  // Opened by the shortcut with this iPhone's IP: hand it to the tab that asked.
+  const handedIp = selfIpInHash(location.hash);
+  if (handedIp) history.replaceState(null, "", withoutSelfIp(location.hash));
 
   const guessOs: HelperOs = /Windows/.test(navigator.userAgent) ? "windows" : "unix";
   // "helper": the retired pairing helper's place.
@@ -143,8 +154,138 @@
     connectionReady() && (app.state?.connection.mode === "tailscale" || relaySockets),
   );
   const running = $derived(stage !== "idle" && stage !== "paired" && stage !== "failed");
+
+  // ---------------------------------------------------------------- announce mode
+
+  type SelfIpFrom = "camera" | "shortcut" | "typed";
+  /** This iPhone's Wi-Fi IPv4 as the user gave it or the page found it (not one guessed from the relay). */
+  let selfIp = $state(handedIp ?? "");
+  let selfIpFrom = $state<SelfIpFrom | null>(handedIp ? "shortcut" : null);
+  let selfIpBusy = $state(false);
+  let selfIpNote = $state<string | null>(null);
+  let handedBack = $state(false);
+  /** What the relay says about this connection; null until asked. */
+  let endpoints = $state<Endpoints | null>(null);
+  // Asked for this iPhone's address (the shortcut came back): that was for Direct.
+  let announceMode = $state<AnnounceMode>(handedIp ? "unicast" : "broadcast");
+  /** The user picked a mode: the guess no longer changes it, until the relay changes. */
+  let modeTouched = $state(!!handedIp);
+
+  /** The user went for this iPhone's address (camera, shortcut): they mean Direct. */
+  function chooseUnicast() {
+    if (guess.unicast === "off") return;
+    announceMode = "unicast";
+    modeTouched = true;
+  }
+
+  const selfIpValid = $derived(isIpv4(selfIp.trim()) ? selfIp.trim() : null);
+  const tailscaleDirect = $derived(method === "direct" && app.state?.connection.mode === "tailscale");
+  const guess = $derived(
+    guessAnnounce({ method, tailscale: tailscaleDirect, endpoints, selfIp: selfIpValid, manualHost: announceAddress }),
+  );
+  /** Where Direct sends: the guess, which prefers the page's own address. */
+  const unicastTarget = $derived(guess.target);
+
+  // A new relay (or way to pair): ask again and guess again.
+  let firstRelay = true;
+  $effect(() => {
+    void method;
+    void relayLink;
+    untrack(() => {
+      endpoints = null;
+      // Not on the first run: a mode the shortcut chose stays.
+      if (!firstRelay) modeTouched = false;
+      firstRelay = false;
+    });
+  });
+  $effect(() => {
+    const preferred = guess.preferred;
+    if (!untrack(() => modeTouched)) announceMode = preferred;
+  });
+  $effect(() => {
+    if (guess.unicast === "off" && announceMode === "unicast") announceMode = "broadcast";
+  });
+
+  // Direct through the page's Wisp relay: once it is up (it can listen), ask it.
+  $effect(() => {
+    if (method !== "direct" || !relaySockets) return;
+    let live = true;
+    void engine
+      .call("relayEndpoints", {})
+      .then((e) => live && (endpoints = e))
+      .catch(() => live && (endpoints = { relay: true, relayIp: null, peerIp: null, relayPrefix: null }));
+    return () => {
+      live = false;
+    };
+  });
+  // Another Relay: ask the relay at the link (a short connection of its own).
+  $effect(() => {
+    const link = relayLink ? linkText.trim() : "";
+    if (method !== "relay" || !link) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void engine
+        .call("relayEndpoints", { link })
+        .then((e) => live && (endpoints = e))
+        .catch(() => live && (endpoints = { relay: true, relayIp: null, peerIp: null, relayPrefix: null }));
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  });
+
+  // The shortcut hands the IP back to this tab, or this tab hands it on.
+  $effect(() =>
+    listenSelfIp((ip) => {
+      selfIp = ip;
+      selfIpFrom = "shortcut";
+      selfIpNote = t("pair.selfIp.gotShortcut");
+      chooseUnicast();
+    }),
+  );
+  if (handedIp) void handOver(handedIp).then((taken) => (handedBack = taken));
+
+  async function selfIpFromCamera(askCamera: boolean) {
+    selfIpBusy = true;
+    if (askCamera) selfIpNote = null;
+    try {
+      const r = await readSelfIp(askCamera);
+      if (r.ip) {
+        selfIp = r.ip;
+        selfIpFrom = "camera";
+        selfIpNote = t("pair.selfIp.gotCamera");
+        if (askCamera) chooseUnicast();
+      } else if (askCamera) {
+        selfIpNote = t(r.masked ? "pair.selfIp.masked" : "pair.selfIp.none");
+      }
+    } catch (e) {
+      if (askCamera) selfIpNote = t("pair.selfIp.refused", { message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      selfIpBusy = false;
+    }
+  }
+
+  const shortcutHref = runUrl(returnUrl(location));
+
+  const situationText = $derived.by(() => {
+    const ip = endpoints?.relayIp ?? "?";
+    switch (guess.situation) {
+      case "pending":
+        // Only while there is a relay to ask.
+        return (method === "relay" && relayLink) || (method === "direct" && relaySockets) ? t("pair.situation.pending") : "";
+      case "same_device":
+        return t("pair.situation.same_device", { ip });
+      case "lan_relay":
+        return t("pair.situation.lan_relay", { relay: ip, peer: endpoints?.peerIp ?? "?" });
+      default:
+        return t(`pair.situation.${guess.situation}` as I18nKey);
+    }
+  });
+
+  const announceReady = $derived(announceMode === "broadcast" || !!unicastTarget);
   const canStart = $derived.by(() => {
-    if (running) return false;
+    if (running || !announceReady) return false;
     if (method === "relay") return !!relayLink;
     if (method === "manual") return !!prepared && !!relay && relayPortOk && connectionReady();
     return directReady;
@@ -210,12 +351,19 @@
     socatCommand(relayPortOk ? Number(relayPort) : RELAY_PAGE_PORT, RELAY_DEVICE_PORT, !!relay?.host.includes(":"), !!announceAddress?.includes(":")),
   );
   const mdnsGroup = $derived(announceAddress?.includes(":") ? `[${MDNS_IPV6}]:${MDNS_PORT}` : `${MDNS_IPV4}:${MDNS_PORT}`);
+  const packetHint = $derived(
+    announceMode === "unicast"
+      ? t("pair.manual.packetHintUnicast", { target: `${unicastTarget ?? "?"}:${MDNS_PORT}` })
+      : t("pair.manual.packetHint", { group: mdnsGroup }),
+  );
 
   // ---------------------------------------------------------------- QR code
 
   function onScanned(text: string) {
     scanning = false;
     linkText = text;
+    // The scan used the camera, so Safari now shows real addresses: read this iPhone's.
+    if (!selfIpValid) void selfIpFromCamera(false);
     // Starting needs a tap of its own (the PiP window opens only during one).
     queueMicrotask(() => startButton?.scrollIntoView({ block: "center", behavior: "smooth" }));
   }
@@ -308,9 +456,10 @@
   }
 
   async function pairOnce(): Promise<PairResult> {
-    if (method === "direct") return engine.call("pairDirect", { hostName: HOST_NAME });
+    const announce = { mode: announceMode, target: announceMode === "unicast" ? (unicastTarget ?? undefined) : undefined };
+    if (method === "direct") return engine.call("pairDirect", { hostName: HOST_NAME, announce });
     if (method === "manual") return engine.call("pairRaw", { identity: prepared!.identity, host: relay!.host, port: relay!.port });
-    return engine.call("pairViaRelay", { link: linkText.trim(), hostName: HOST_NAME });
+    return engine.call("pairViaRelay", { link: linkText.trim(), hostName: HOST_NAME, announce });
   }
 
   async function run() {
@@ -340,7 +489,7 @@
   function describe(err: EngineCallError): string {
     const known = [
       "refused", "blocked", "timeout", "unreachable", "connection_lost",
-      "wrong_code", "rejected", "not_ip", "unsupported", "mdns_failed", "bad_identity",
+      "wrong_code", "rejected", "not_ip", "unsupported", "mdns_failed", "bad_identity", "no_target", "no_relay_ip",
     ];
     if (err.code === "rtc_failed") return t("pair.err.rtc_failed", { message: err.message });
     if (err.code && known.includes(err.code)) return t(`pair.err.${err.code}` as I18nKey, { message: err.message });
@@ -504,7 +653,7 @@
 
       {#if prepared && announceAddress}
         <h3>{t("pair.manual.packetTitle")}</h3>
-        <p class="muted small">{t("pair.manual.packetHint", { group: mdnsGroup })}</p>
+        <p class="muted small">{packetHint}</p>
         <fieldset class="segmented narrow">
           <legend class="visually-hidden">{t("pair.manual.format")}</legend>
           <label><input type="radio" name="packet-format" value="hex" bind:group={packetFormat} /><span>Hex</span></label>
@@ -554,6 +703,86 @@
         </ul>
       {/if}
       {#if !directReady}<p class="warn">{t("pair.direct.notReady")}</p>{/if}
+    {/if}
+
+    <h3>{t("pair.announce.title")}</h3>
+    {#if handedBack}<p class="ok small">{t("pair.shortcut.handed")}</p>{/if}
+    <fieldset class="segmented">
+      <legend class="visually-hidden">{t("pair.announce.title")}</legend>
+      {#each [["broadcast", "pair.announce.broadcast"], ["unicast", "pair.announce.unicast"]] as [value, key] (value)}
+        <label>
+          <input
+            type="radio"
+            name="announce-mode"
+            {value}
+            bind:group={announceMode}
+            onchange={() => (modeTouched = true)}
+            disabled={running || (value === "unicast" && guess.unicast === "off")}
+          />
+          <span>{t(key as I18nKey)}</span>
+        </label>
+      {/each}
+    </fieldset>
+    {#if situationText}<p class="muted small">{situationText}</p>{/if}
+    {#if announceMode === "broadcast"}
+      <small class="muted">{t("pair.announce.broadcastHint")}</small>
+      {#if guess.broadcast === "warn"}<p class="warn small">{t("pair.announce.broadcastWarn")}</p>{/if}
+      {#if guess.unicast === "off"}<p class="muted small">{t("pair.announce.unicastOff")}</p>{/if}
+    {:else}
+      <small class="muted">{t("pair.announce.unicastHint")}</small>
+      <label>
+        <span>{t("pair.selfIp.label")}</span>
+        <div class="row row3">
+          <input
+            type="text"
+            class="mono"
+            inputmode="decimal"
+            bind:value={selfIp}
+            oninput={() => ((selfIpFrom = "typed"), (selfIpNote = null))}
+            placeholder={guess.targetFrom === "relay" && guess.target ? guess.target : "192.168.1.23"}
+            autocomplete="off"
+            spellcheck="false"
+            disabled={running}
+          />
+          <button
+            class="button secondary small icon"
+            type="button"
+            disabled={running || selfIpBusy}
+            onclick={() => selfIpFromCamera(true)}
+            aria-label={t("pair.selfIp.camera")}
+            title={t("pair.selfIp.camera")}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
+              <circle cx="12" cy="12.5" r="3.5" />
+            </svg>
+          </button>
+          <a
+            class="button secondary small icon"
+            href={shortcutHref}
+            aria-label={t("pair.selfIp.shortcut")}
+            title={t("pair.selfIp.shortcut")}
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="4" width="16" height="16" rx="4" />
+              <path d="M9 15l6-6M10 9h5v5" />
+            </svg>
+          </a>
+        </div>
+        {#if !selfIpValid && guess.targetFrom === "relay" && guess.target}
+          <small class="muted">{t("pair.selfIp.fromRelay", { ip: guess.target })}</small>
+        {/if}
+        <small class="muted">{selfIpBusy ? t("pair.selfIp.reading") : (selfIpNote ?? t("pair.selfIp.hint"))}</small>
+      </label>
+      {#if selfIp.trim() && !selfIpValid}<p class="warn small">{t("pair.err.not_ip")}</p>{/if}
+      {#if guess.mismatch}
+        <p class="warn small">{t("pair.selfIp.mismatch", { seen: endpoints?.peerIp ?? endpoints?.relayIp ?? "?", self: selfIpValid ?? "?" })}</p>
+      {/if}
+      {#if guess.unicast === "needs_ip" && !selfIpValid}<p class="warn small">{t("pair.err.no_target")}</p>{/if}
+      <details>
+        <summary>{t("pair.shortcut.howTitle")}</summary>
+        <p class="muted small">{t("pair.shortcut.how", { name: SHORTCUT_NAME })}</p>
+      </details>
     {/if}
   </section>
 
@@ -709,6 +938,10 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
+  }
+
+  .row3 {
+    grid-template-columns: minmax(0, 1fr) auto auto;
   }
 
   .grid2 {

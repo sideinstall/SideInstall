@@ -41,13 +41,13 @@ export type EngineRequest = { id: number } & (
    * Another Relay: pairs through a relay given by its WebRTC link (a pairing
    * relay's QR code), on a connection of its own beside the page's.
    */
-  | { method: "pairViaRelay"; params: { link: string; hostName: string } }
+  | { method: "pairViaRelay"; params: { link: string; hostName: string; announce?: Announce } }
   /** Manual Relay: a new pairing identity and its mDNS packets, for `pairRaw`. */
   | { method: "pairPrepare"; params: { hostName: string; address: string; devicePort: number } }
   /** Manual Relay: pairs over the relay at host:port (socat), with the identity from `pairPrepare`. */
   | { method: "pairRaw"; params: { identity: string; host: string; port: number } }
   /** Direct: the page's own connection listens for the iPhone and sends the announcement. */
-  | { method: "pairDirect"; params: { hostName: string } }
+  | { method: "pairDirect"; params: { hostName: string; announce?: Announce } }
   /** The text of a QR code in a greyscale frame (one byte a pixel), or null. */
   | { method: "decodeQr"; params: { width: number; height: number; luma: Uint8Array } }
   | { method: "findPairingPort"; params: { host: string; hint: number } }
@@ -77,6 +77,8 @@ export type EngineRequest = { id: number } & (
   | { method: "relayPeers"; params: Record<string, never> }
   /** How the configured Wisp relay, or the one at `link`, is set up (its STATUS). */
   | { method: "relayStatus"; params: { link?: string } }
+  /** Where the page's connection (or the relay at `link`) and the page are, as the relay sees them. */
+  | { method: "relayEndpoints"; params: { link?: string } }
   | { method: "inspectIpa"; params: { bytes: Uint8Array } }
   /** What an IPA's entitlements ask for, and what this team could give it. */
   | { method: "entitlementOutlook"; params: { entitlements: (string | null)[]; freeAccount: boolean } }
@@ -110,6 +112,36 @@ export interface PreparedPairing {
   identity: string;
   announce: string;
   goodbye: string;
+}
+
+/**
+ * How a pairing sends its mDNS announcement. "broadcast": to the mDNS group
+ * (224.0.0.251), from a relay that can send multicast. "unicast": to the
+ * iPhone's own Wi-Fi address, port 5353, every second; iOS takes it from a
+ * host on its subnet (the relay on another LAN machine, or on the iPhone
+ * itself) while Settings is asking.
+ */
+export type AnnounceMode = "broadcast" | "unicast";
+
+export interface Announce {
+  mode: AnnounceMode;
+  /** "unicast": the iPhone's Wi-Fi IPv4. */
+  target?: string;
+}
+
+/**
+ * The two ends of a connection as its relay sees them (STATUS `session`).
+ * All null without a relay (tailscale-web) or with one that doesn't say.
+ */
+export interface Endpoints {
+  /** There is a relay at all (false for tailscale-web or no connection). */
+  relay: boolean;
+  /** The relay's address on this connection: where an iPhone on that network connects. */
+  relayIp: string | null;
+  /** The address the page connects from. */
+  peerIp: string | null;
+  /** The prefix length of relayIp's network, when the relay lists its interfaces. */
+  relayPrefix: number | null;
 }
 
 /** Progress of `pairViaRelay`, `pairRaw` and `pairDirect`, in order. */
@@ -472,6 +504,8 @@ export interface RelayStatus {
   mode?: string;
   lan?: boolean;
   exit?: { kind: string; node?: string; online?: boolean };
+  /** This session's two ends: the relay's address it came in on, and the page's. */
+  session?: { relay_ip?: string; peer_ip?: string };
 }
 
 export interface NetworkPeer {
@@ -530,6 +564,7 @@ export interface EngineResults {
   relayCaps: { sockets: boolean };
   relayPeers: { source: string; peers: (NetworkPeer & { via?: string })[]; error?: string } | null;
   relayStatus: RelayStatus | null;
+  relayEndpoints: Endpoints;
   inspectIpa: IpaInfo;
   entitlementOutlook: EntitlementWish[];
   fetchBytes: Uint8Array;
