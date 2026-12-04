@@ -92,14 +92,14 @@ fn plan(id: &Identity) -> SignPlan {
                 info_additions: Some(
                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>ALTAppGroups</key>\
                      <array><string>group.com.a.TEAMID1234</string></array></dict></plist>".into()),
-                main_profile: false,
+                main_profile: false, leave_out: vec![],
             },
             BundleSign {
                 path: "Payload/A.app/PlugIns/W.appex".into(),
                 new_bundle_id: "com.a.TEAMID1234.w".into(),
                 profile: profile("com.a.TEAMID1234.w", &[]),
                 info_additions: None,
-                main_profile: false,
+                main_profile: false, leave_out: vec![],
             },
         ],
         remove: vec!["Payload/A.app/PlugIns/R.appex".into()],
@@ -268,7 +268,7 @@ fn plans_that_do_not_fit_are_refused() {
     assert!(refused(p).contains("cannot be removed"));
     let mut p = good.clone();
     p.bundles.push(BundleSign { path: "Payload/A.app/Frameworks/F.framework".into(), new_bundle_id: "com.f".into(),
-                                profile: crate::testutil::profile(TEAM, "com.f", &id.cert_der, &[]), info_additions: None, main_profile: false });
+                                profile: crate::testutil::profile(TEAM, "com.f", &id.cert_der, &[]), info_additions: None, main_profile: false, leave_out: vec![] });
     assert!(refused(p).contains("takes no profile"));
     let mut p = good.clone();
     p.bundles[1].new_bundle_id = "com.elsewhere.w".into();
@@ -277,7 +277,7 @@ fn plans_that_do_not_fit_are_refused() {
     let mut p = good.clone();
     p.bundles.push(BundleSign { path: "Payload/A.app/PlugIns/Nope.appex".into(), new_bundle_id: "com.a.TEAMID1234.n".into(),
                                 profile: crate::testutil::profile(TEAM, "com.a.TEAMID1234.n", &id.cert_der, &[]),
-                                info_additions: None, main_profile: false });
+                                info_additions: None, main_profile: false, leave_out: vec![] });
     assert!(refused(p).contains("not a bundle in the IPA"));
     let mut p = good;
     p.bundles[0].info_additions = Some("not a plist".into());
@@ -307,6 +307,21 @@ fn an_extension_can_use_the_main_profile() {
                Some("group.com.a.TEAMID1234"));
 }
 
+/// Capabilities the profile has that the app isn't given stay out of the
+/// signature; its identifiers never do.
+#[test]
+fn the_signature_can_leave_profile_entitlements_out() {
+    let id = identity();
+    let input = synthetic_ipa(&id);
+    let mut p = plan(&id);
+    p.bundles[0].leave_out = vec!["com.apple.security.application-groups".into(), "application-identifier".into()];
+    let out = sign_ipa(&input, &id, &p, &mut |_| {}).unwrap();
+    let sb = signature(&out, "Payload/A.app/A");
+    let ent: Dictionary = plist::from_bytes(codesign::entitlements_xml(&sb).unwrap().as_bytes()).unwrap();
+    assert!(!ent.contains_key("com.apple.security.application-groups"));
+    assert_eq!(ent["application-identifier"].as_string(), Some("TEAMID1234.com.a.TEAMID1234"));
+}
+
 /// An App Store IPA never decrypted: inspect says so, signing refuses it.
 #[test]
 fn encrypted_apps_are_reported_and_refused() {
@@ -320,7 +335,7 @@ fn encrypted_apps_are_reported_and_refused() {
         team_id: TEAM.into(),
         bundles: vec![BundleSign { path: "Payload/E.app".into(), new_bundle_id: "com.e".into(),
                                    profile: crate::testutil::profile(TEAM, "com.e", &id.cert_der, &[]),
-                                   info_additions: None, main_profile: false }],
+                                   info_additions: None, main_profile: false, leave_out: vec![] }],
         remove: vec![],
         display_name: None,
     };
@@ -400,9 +415,9 @@ fn apples_codesign_accepts_the_signature() {
         team_id: TEAM.into(),
         bundles: vec![
             BundleSign { path: "Payload/T.app".into(), new_bundle_id: "com.example.t.TEAMID1234".into(),
-                         profile: profile("com.example.t.TEAMID1234"), info_additions: None, main_profile: false },
+                         profile: profile("com.example.t.TEAMID1234"), info_additions: None, main_profile: false, leave_out: vec![] },
             BundleSign { path: "Payload/T.app/PlugIns/E.appex".into(), new_bundle_id: "com.example.t.TEAMID1234.e".into(),
-                         profile: profile("com.example.t.TEAMID1234.e"), info_additions: None, main_profile: false },
+                         profile: profile("com.example.t.TEAMID1234.e"), info_additions: None, main_profile: false, leave_out: vec![] },
         ],
         remove: vec![],
         display_name: None,
@@ -498,7 +513,7 @@ fn big_ipa() {
         team_id: TEAM.into(),
         bundles: vec![BundleSign { path: "Payload/B.app".into(), new_bundle_id: "com.big.T".into(),
                                    profile: crate::testutil::profile(TEAM, "com.big.T", &id.cert_der, &[]),
-                                   info_additions: None, main_profile: false }],
+                                   info_additions: None, main_profile: false, leave_out: vec![] }],
         remove: vec![],
         display_name: None,
     };

@@ -34,8 +34,10 @@ const MACHINE_NAME: &str = "Sideinstall Web";
 /// Feature key that turns on App Groups for an App ID.
 const APP_GROUPS_FEATURE: &str = "APG3427HIY";
 const INCREASED_MEMORY: &str = "com.apple.developer.kernel.increased-memory-limit";
-/// The App Groups capability's name (siw_apple::capabilities), for reports.
+/// The App Groups capability's name (siw_apple::capabilities), for reports
+/// and the page's choices.
 const APP_GROUPS: &str = "App Groups";
+const APP_GROUPS_KEY: &str = "com.apple.security.application-groups";
 
 // ---------------------------------------------------------------- transport
 
@@ -366,8 +368,11 @@ pub struct InstallRequest {
     pub keep_bundle_ids: bool,
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The page's entitlement choices, by the bundle path of each App ID's
+    /// bundle (an extension sharing the main app's profile: the main
+    /// app's).
     #[serde(default)]
-    pub increased_memory: bool,
+    pub entitlements: BTreeMap<String, entitlements::Choices>,
     /// The team is a free one: capabilities only paid teams get aren't
     /// asked for (they are reported as needing a paid account).
     #[serde(default)]
@@ -426,8 +431,14 @@ fn identifiers(
 
 /// The app group an app's own code looks up (BariStore's group_for).
 fn group_for(original_main: &str, team: &str, info: &siw_sign::IpaInfo) -> Option<String> {
+    let paths: Vec<&str> = info.bundles.iter().map(|b| b.path.as_str()).collect();
+    group_for_paths(original_main, team, &paths)
+}
+
+/// [`group_for`] from the bundles' paths.
+pub fn group_for_paths(original_main: &str, team: &str, paths: &[&str]) -> Option<String> {
     let base = original_main.trim_end_matches(".Beta");
-    let has_sidestore = info.bundles.iter().any(|b| b.path.contains("SideStoreApp.framework"));
+    let has_sidestore = paths.iter().any(|p| p.contains("SideStoreApp.framework"));
     if base == "com.kdt.livecontainer" && has_sidestore {
         return Some(format!("group.com.SideStore.SideStore.{team}"));
     }
@@ -590,7 +601,7 @@ impl DeviceSession {
                 device::device_bundle_ids(&mut s).await?
             };
 
-            let (identity, cert_record, app_ids, profiles, ids, group, own_groups, refused) = {
+            let (identity, cert_record, app_ids, profiles, ids, group, own_groups, refused, wanted, off) = {
                 let mut dev = Developer::new(&http, &mut state, &team);
 
                 emit(&on_event, json!({ "stage": "device" }));
@@ -656,7 +667,7 @@ impl DeviceSession {
                 }
 
                 // What each App ID's bundles ask for (extensions that share the
-                // main profile: on the main App ID), and the option.
+                // main profile: on the main App ID), with the page's choices.
                 let mut wanted: BTreeMap<String, plist::Dictionary> = BTreeMap::new();
                 for b in &apps {
                     let on = if app_ids.contains_key(&b.path) { &b.path } else { &main.path };
@@ -667,9 +678,17 @@ impl DeviceSession {
                         }
                     }
                 }
-                if req.increased_memory {
-                    wanted.entry(main.path.clone()).or_default().insert(INCREASED_MEMORY.into(), plist::Value::Boolean(true));
+                let mut off: Vec<(String, String)> = vec![];
+                for (path, ents) in wanted.iter_mut() {
+                    if let Some(choices) = req.entitlements.get(path) {
+                        for o in entitlements::apply(ents, choices) {
+                            if !off.contains(&o) {
+                                off.push(o);
+                            }
+                        }
+                    }
                 }
+                let groups_off = |path: &str| req.entitlements.get(path).is_some_and(|c| c.drop.iter().any(|n| n == APP_GROUPS));
 
                 // Capabilities the entitlements ask for: Increased Memory Limit
                 // (another API) first, then updateAppId features, then App
@@ -716,7 +735,7 @@ impl DeviceSession {
 
                 // Our group for apps that read ALTAppGroups; none when the
                 // identifiers are kept (their groups are the developer's).
-                let group = if keep_ids { None } else { group_for(&main.bundle_id, &team, &info) };
+                let group = if keep_ids || groups_off(&main.path) { None } else { group_for(&main.bundle_id, &team, &info) };
                 if let Some(group_id) = &group {
                     let groups = dev.app_groups().await.map_err(|e| apple_error("app_groups", e))?;
                     let group_obj = match groups.into_iter().find(|g| &g.identifier == group_id) {
@@ -735,6 +754,12 @@ impl DeviceSession {
                         dev.assign_app_groups(&updated, std::slice::from_ref(&group_obj))
                             .await
                             .map_err(|e| apple_error("app_groups", e))?;
+                        // Given, whether or not the bundle names it.
+                        let groups = plist::Value::Array(vec![plist::Value::String(group_id.clone())]);
+                        let w = wanted.entry(b.path.clone()).or_default();
+                        if !w.contains_key(APP_GROUPS_KEY) {
+                            w.insert(APP_GROUPS_KEY.into(), groups);
+                        }
                     }
                 }
                 // Keeping the identifiers: the groups the entitlements name,
@@ -744,6 +769,9 @@ impl DeviceSession {
                     let mut asked: BTreeMap<String, Vec<String>> = BTreeMap::new();
                     for b in &apps {
                         let on = if app_ids.contains_key(&b.path) { &b.path } else { &main.path };
+                        if groups_off(on) {
+                            continue;
+                        }
                         let list = asked.entry(on.clone()).or_default();
                         for g in &b.app_groups {
                             if !list.contains(g) {
@@ -766,7 +794,7 @@ impl DeviceSession {
                     let profile = dev.profile(&app_ids[&b.path]).await.map_err(|e| apple_error("profiles", e))?;
                     profiles.insert(b.path.clone(), profile.data);
                 }
-                (identity, cert_record, app_ids, profiles, ids, group, own_groups, refused)
+                (identity, cert_record, app_ids, profiles, ids, group, own_groups, refused, wanted, off)
             };
 
             emit(&on_event, json!({ "stage": "signing" }));
@@ -780,6 +808,12 @@ impl DeviceSession {
                         // Without a profile of its own: the main app's.
                         main_profile: !profiles.contains_key(&b.path),
                         profile: profiles.get(&b.path).unwrap_or(&profiles[&main.path]).clone(),
+                        // Capabilities its App ID has that it isn't given.
+                        leave_out: {
+                            let owner = if profiles.contains_key(&b.path) { &b.path } else { &main.path };
+                            let held = siw_sign::profile_entitlements(&profiles[owner]).unwrap_or_default();
+                            entitlements::leave_out(&held, wanted.get(owner).unwrap_or(&plist::Dictionary::new()))
+                        },
                         info_additions: group.as_ref().map(|g| {
                             format!(
                                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>\
@@ -804,19 +838,15 @@ impl DeviceSession {
             }
 
             let expires = profiles.values().filter_map(|p| profile_expiry(p)).min();
-            // What the IPA asked for against what the profiles hold.
-            let asked: Vec<(plist::Dictionary, plist::Dictionary)> = apps
+            // What each App ID asked for against what its profile holds.
+            let asked: Vec<(plist::Dictionary, plist::Dictionary)> = profiles
                 .iter()
-                .map(|b| {
-                    let mut wanted = entitlements::parse(b.entitlements.as_deref());
-                    if req.increased_memory && b.path == main.path {
-                        wanted.insert(INCREASED_MEMORY.into(), plist::Value::Boolean(true));
-                    }
-                    let profile = profiles.get(&b.path).unwrap_or(&profiles[&main.path]);
-                    (wanted, siw_sign::profile_entitlements(profile).unwrap_or_default())
+                .map(|(path, profile)| {
+                    (wanted.get(path).cloned().unwrap_or_default(), siw_sign::profile_entitlements(profile).unwrap_or_default())
                 })
                 .collect();
-            let capabilities = entitlements::report(&asked, req.free_account, &refused, group.is_some() || own_groups);
+            let capabilities =
+                entitlements::report(&asked, req.free_account, &refused, group.is_some() || own_groups, &off);
             for c in capabilities.iter().filter(|c| c.outcome != "enabled") {
                 tracing::info!("without {} ({}): {}", c.name, c.entitlement, c.outcome);
             }

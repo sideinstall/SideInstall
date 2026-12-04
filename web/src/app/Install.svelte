@@ -2,8 +2,9 @@
   // Install an IPA from a file, a URL, or a source (#/install?url=…&source=…&bundle=…).
   import { untrack } from "svelte";
   import { EngineCallError, errorText } from "../engine-client";
-  import type { AppleCertificate, EntitlementWish, IpaInfo, ProgressEvent } from "../engine-client/protocol";
+  import type { AppleCertificate, EntitlementChoices, IpaInfo, ProgressEvent } from "../engine-client/protocol";
   import ProgressView from "../lib/ProgressView.svelte";
+  import { cleanChoices, plannedAppIds, type ExtensionMode } from "../lib/entitlement-plan";
   import { t, type I18nKey } from "../lib/i18n";
   import { asIsCheck, keepIdsReason } from "../lib/own-build";
   import { href } from "../lib/routes";
@@ -14,12 +15,13 @@
     connectionReady,
     currentDevice,
     downloadIpa,
-    entitlementOutlook,
     inspectIpa,
     installAsIs,
     installIpa,
+    previousInstall,
     teamAppIds,
   } from "./actions";
+  import Entitlements from "./Entitlements.svelte";
 
   /** Above this, warn: Safari on iPhone may run out of memory signing it in one piece. */
   const LARGE = 300 * 1024 * 1024;
@@ -32,13 +34,12 @@
   let bytes: Uint8Array | null = null;
   let origin = $state<IpaOrigin | null>(null);
   let info = $state<IpaInfo | null>(null);
-  /** The capabilities it asks for that a profile doesn't always have. */
-  let wishes = $state<EntitlementWish[]>([]);
   let size = $state(0);
   /** Extensions: an App ID each, the main app's profile, or left out. */
-  let extensionMode = $state<"own" | "share" | "remove">("own");
+  let extensionMode = $state<ExtensionMode>("own");
   let displayName = $state("");
-  let increasedMemory = $state(false);
+  /** Entitlements to leave out or add, by App ID bundle path. */
+  let choices = $state<Record<string, EntitlementChoices>>({});
   /** Keep the IPA's own identifiers (offered for the team's own build). */
   let keepIds = $state(false);
   /** Install it unchanged (offered when its own profile allows this iPhone). */
@@ -64,6 +65,15 @@
   const asIsReady = $derived(!!s && connectionReady() && !!device);
   const keepReason = $derived(info && apple ? keepIdsReason(info, apple.teamId, teamIds) : null);
   const keepOn = $derived(keepIds && !!keepReason);
+  // The App IDs the install makes, as the options above decide, each with
+  // its entitlements to choose.
+  const previous = $derived(info && device ? previousInstall(device, info, keepOn) : undefined);
+  const planned = $derived(
+    info
+      ? plannedAppIds(info, apple?.teamId ?? "TEAMID", { keepIds: keepOn, mode: extensionMode, previous: previous?.bundleIds })
+      : [],
+  );
+  const bundlePaths = $derived(info ? info.bundles.map((b) => b.path) : []);
 
   // Which App IDs the team has: asked as the page opens, so it's known by
   // the time an IPA is picked and nothing waits on it.
@@ -97,7 +107,9 @@
     asIs = false;
     try {
       info = await inspectIpa(b);
-      wishes = await entitlementOutlook(info, apple?.freeAccount ?? true).catch(() => []);
+      // Installed before: start from what it was given then.
+      const before = device ? previousInstall(device, info, false) : undefined;
+      choices = before?.entitlementChoices ? JSON.parse(JSON.stringify(before.entitlementChoices)) : {};
       displayName = "";
     } catch (e) {
       failure = errorText(e);
@@ -161,7 +173,7 @@
           shareMainProfile: extensionMode === "share",
           keepBundleIds: keepOn,
           displayName: displayName.trim() || null,
-          increasedMemory,
+          entitlements: cleanChoices(choices, planned),
           revokeSerial,
         },
         (e) => (progress = e),
@@ -256,23 +268,17 @@
           </label>
         </fieldset>
       {/if}
-      {#if wishes.length}
-        <div class="caps">
-          <span class="caps-title">{t("install.caps")}</span>
-          <ul>
-            {#each wishes as w (w.name)}
-              <li class:warn={w.outlook !== "enable" && !(keepOn && w.outlook === "app_groups")}>
-                <strong>{w.name}</strong>:
-                {keepOn && w.outlook === "app_groups" ? t("install.cap.app_groups_kept") : t(`install.cap.${w.outlook}` as I18nKey)}
-              </li>
-            {/each}
-          </ul>
-        </div>
+      {#if planned.length}
+        <Entitlements
+          ids={planned}
+          freeTeam={apple?.freeAccount ?? true}
+          keepIds={keepOn}
+          mainBundleId={info.bundles.find((b) => b.kind === "app")?.bundle_id ?? ""}
+          paths={bundlePaths}
+          bind:choices
+          disabled={busy}
+        />
       {/if}
-      <label class="check">
-        <input type="checkbox" bind:checked={increasedMemory} disabled={busy} />
-        <span>{t("install.increasedMemory")}</span>
-      </label>
       <label>
         <span>{t("install.displayName")}</span>
         <input type="text" bind:value={displayName} placeholder={info.name} disabled={busy} />
@@ -322,7 +328,7 @@
               <strong>{c.name}</strong>:
               {c.outcome === "refused"
                 ? t("install.got.refused", { detail: c.detail ?? "" })
-                : c.outcome === "enabled" || c.outcome === "missing"
+                : c.outcome === "enabled" || c.outcome === "missing" || c.outcome === "off"
                   ? t(`install.got.${c.outcome}` as I18nKey)
                   : t(`install.cap.${c.outcome}` as I18nKey)}
             </li>
@@ -397,12 +403,6 @@
     font-weight: 400;
   }
 
-  .caps-title {
-    font-weight: 600;
-    font-size: 0.9rem;
-  }
-
-  .caps ul,
   .caps-done {
     margin: 6px 0 0;
     padding-left: 1.2em;
@@ -410,7 +410,6 @@
     gap: 4px;
   }
 
-  .caps li.warn,
   .caps-done li.warn {
     color: var(--warning);
   }

@@ -197,6 +197,11 @@ pub struct BundleSign {
     /// entitlements as they are, application-identifier included.
     #[serde(default)]
     pub main_profile: bool,
+    /// Entitlements of the profile to sign without (capabilities its App
+    /// ID has that the app isn't given). The application and team
+    /// identifiers always stay.
+    #[serde(default)]
+    pub leave_out: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,12 +260,17 @@ pub fn sign_ipa(
             continue;
         }
         let p = profile::profile_plist(&entry.profile).map_err(|e| Error::Profile(format!("{path}: {e}")))?;
-        let entitlements = if entry.main_profile {
+        let mut entitlements = if entry.main_profile {
             profile::shared_entitlements(&p, &team, &identity.cert_der)
         } else {
             profile::entitlements(&p, &team, &entry.new_bundle_id, &identity.cert_der)
         }
         .map_err(|e| Error::Profile(format!("{path}: {e}")))?;
+        for key in &entry.leave_out {
+            if key != "application-identifier" && key != "com.apple.developer.team-identifier" {
+                entitlements.remove(key);
+            }
+        }
         let info_additions = match entry.info_additions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(xml) => Some(bundle::read_info(xml.as_bytes())
                 .ok_or_else(|| Error::Plist(format!("{path}: info_additions is not a plist dictionary")))?),

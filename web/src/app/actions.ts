@@ -7,7 +7,9 @@ import type {
   DeviceInfo,
   DeviceTarget,
   Endpoints,
-  EntitlementWish,
+  EntitlementChoices,
+  EntitlementRow,
+  EntitlementTableRequest,
   InstallRequest,
   InstallResult,
   IpaInfo,
@@ -444,10 +446,25 @@ export async function inspectIpa(bytes: Uint8Array): Promise<IpaInfo> {
   return engine.call("inspectIpa", { bytes: bytes.slice() });
 }
 
-/** The capabilities an IPA asks for that a profile doesn't always have, and what this team could do. */
-export async function entitlementOutlook(info: IpaInfo, freeAccount: boolean): Promise<EntitlementWish[]> {
-  const entitlements = info.bundles.filter((b) => b.kind !== "other").map((b) => b.entitlements);
-  return engine.call("entitlementOutlook", { entitlements, freeAccount });
+/** Each App ID's entitlement list (lib/entitlement-plan.ts gives the App IDs), by id. */
+export async function entitlementTable(req: EntitlementTableRequest): Promise<Record<string, EntitlementRow[]>> {
+  const out = await engine.call("entitlementTable", req);
+  return Object.fromEntries(out.map((x) => [x.id, x.rows]));
+}
+
+/**
+ * The record of an earlier install of this IPA on `device` that installing
+ * it again replaces (and whose identifiers it keeps): with its own
+ * identifiers, the one of that identifier; else the renamed one.
+ */
+export function previousInstall(device: DeviceRecord, info: IpaInfo, keepIds: boolean): AppRecord | undefined {
+  const main = info.bundles.find((b) => b.kind === "app");
+  if (!main) return undefined;
+  return state().apps.find(
+    (a) =>
+      a.deviceId === device.id &&
+      (keepIds ? a.bundleId === main.bundle_id : a.originalBundleId === main.bundle_id && !a.keepsBundleIds && !a.asIs),
+  );
 }
 
 // ---------------------------------------------------------------- install
@@ -459,7 +476,8 @@ export interface InstallOptions {
   /** Keep the IPA's own identifiers (lib/own-build.ts). */
   keepBundleIds?: boolean;
   displayName: string | null;
-  increasedMemory: boolean;
+  /** Entitlement choices by App ID bundle path (lib/entitlement-plan.ts). */
+  entitlements?: Record<string, EntitlementChoices>;
   /** Set when Apple had no room for a certificate and the user picked one to revoke. */
   revokeSerial?: string | null;
 }
@@ -480,16 +498,8 @@ export async function installIpa(
   await connectDevice(device);
 
   const info = await inspectIpa(ipa);
-  const main = info.bundles.find((b) => b.kind === "app");
   const keepIds = !!options.keepBundleIds;
-  // The same app installed before: with its own identifiers, the record of
-  // that identifier; else the renamed one, whose identifiers it keeps.
-  const previous = s.apps.find(
-    (a) =>
-      a.deviceId === device.id &&
-      main &&
-      (keepIds ? a.bundleId === main.bundle_id : a.originalBundleId === main.bundle_id && !a.keepsBundleIds && !a.asIs),
-  );
+  const previous = previousInstall(device, info, keepIds);
   const request: InstallRequest = {
     apple: apple.engineState,
     teamId: apple.teamId,
@@ -502,7 +512,7 @@ export async function installIpa(
     shareMainProfile: !options.removeExtensions && !!options.shareMainProfile,
     keepBundleIds: keepIds,
     displayName: options.displayName,
-    increasedMemory: options.increasedMemory,
+    entitlements: options.entitlements && plain(options.entitlements),
     freeAccount: apple.freeAccount,
   };
   const { op, done } = engine.operation(onProgress);
@@ -516,7 +526,7 @@ export async function installIpa(
     // It may have registered App IDs.
     appIdLists.clear();
   }
-  return recordInstall(result, device, origin, options, previous, apple);
+  return recordInstall(result, device, origin, options, previous, apple, info);
 }
 
 /** The team's App ID identifiers, per Apple ID and team, for a few minutes. */
@@ -592,8 +602,7 @@ export async function installAsIs(
 
 /** The previous install's bundle path → identifier map, from the record. */
 function previousBundleIds(a: AppRecord): Record<string, string> {
-  const stored = (a as AppRecord & { bundleIds?: Record<string, string> }).bundleIds;
-  return stored ?? {};
+  return a.bundleIds ?? {};
 }
 
 async function recordInstall(
@@ -603,8 +612,12 @@ async function recordInstall(
   options: InstallOptions,
   previous: AppRecord | undefined,
   apple: AppleRecord,
+  info: IpaInfo,
 ): Promise<AppRecord> {
   const s = state();
+  const kept = info.bundles
+    .filter((b) => b.kind !== "other" && !r.app.removedExtensions.includes(b.path))
+    .sort((a, b) => a.path.split("/").length - b.path.split("/").length);
   apple.engineState = r.apple;
   apple.certificate = {
     serial: r.certificate.serial,
@@ -613,7 +626,7 @@ async function recordInstall(
     p12: r.certificate.p12,
     p12Password: r.certificate.password,
   };
-  const record: AppRecord & { bundleIds: Record<string, string> } = {
+  const record: AppRecord = {
     bundleId: r.app.bundleId,
     originalBundleId: r.app.originalBundleId,
     name: r.app.name,
@@ -633,6 +646,8 @@ async function recordInstall(
     channel: previous?.channel,
     appleId: apple.email,
     bundleIds: r.app.bundleIds,
+    bundleEntitlements: kept.map((b, i) => ({ path: b.path, name: i === 0 ? info.name : b.executable, xml: b.entitlements })),
+    entitlementChoices: options.entitlements && plain(options.entitlements),
   };
   if (options.displayName) record.name = options.displayName;
   s.apps = [...s.apps.filter((a) => !(a.deviceId === device.id && a.bundleId === record.bundleId)), record];
@@ -709,12 +724,56 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
       shareMainProfile: a.sharesMainProfile,
       keepBundleIds: a.keepsBundleIds,
       displayName: null,
-      increasedMemory: false,
+      entitlements: a.entitlementChoices,
     },
     onProgress,
     apple,
   );
   return "reinstalled";
+}
+
+/**
+ * Installs an app again with new entitlement choices: the signature holds
+ * its entitlements, so they only change with a new one. Downloads it from
+ * where it came from, or takes `file` (the IPA picked again); the rest of
+ * its last install's settings stay.
+ */
+export async function reinstallApp(
+  a: AppRecord,
+  entitlements: Record<string, EntitlementChoices> | undefined,
+  onProgress: (e: ProgressEvent) => void,
+  file?: { bytes: Uint8Array; name: string },
+): Promise<AppRecord> {
+  const apple = a.appleId ? appleAccount(a.appleId) : appleForDevice(currentDevice());
+  if (!apple) throw new Error(t("apps.noAppleFor", { name: a.name, email: a.appleId ?? "?" }));
+  let ipa: Uint8Array;
+  let origin = a.origin;
+  if (file) {
+    ipa = file.bytes;
+    origin = { kind: "file", fileName: file.name };
+  } else if (a.origin.kind === "url" || a.origin.kind === "source") {
+    ipa = await downloadIpa(a.origin.kind === "url" ? a.origin.url : a.origin.versionUrl, onProgress);
+  } else {
+    throw new Error(t("apps.entNeedsFile", { name: a.name }));
+  }
+  const info = await inspectIpa(ipa);
+  const main = info.bundles.find((b) => b.kind === "app");
+  if (main?.bundle_id !== a.originalBundleId) {
+    throw new Error(t("apps.entOtherIpa", { name: a.name, id: main?.bundle_id ?? "?", want: a.originalBundleId }));
+  }
+  return installIpa(
+    ipa,
+    origin,
+    {
+      removeExtensions: a.removedExtensions.length > 0,
+      shareMainProfile: a.sharesMainProfile,
+      keepBundleIds: a.keepsBundleIds,
+      displayName: null,
+      entitlements,
+    },
+    onProgress,
+    apple,
+  );
 }
 
 // ---------------------------------------------------------------- apps found on the iPhone

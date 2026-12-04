@@ -255,6 +255,19 @@ export function sanitizeApp(x: unknown, w: Warnings): AppRecord | null {
           .filter((c) => typeof c.name === "string" && typeof c.outcome === "string")
           .map((c) => ({ name: str(c.name), outcome: str(c.outcome), detail: optStr(c.detail) }))
       : undefined,
+    bundleEntitlements: Array.isArray(x.bundleEntitlements)
+      ? x.bundleEntitlements
+          .filter(isObj)
+          .filter((b) => typeof b.path === "string" && b.path !== "")
+          .map((b) => ({ path: str(b.path), name: str(b.name), xml: typeof b.xml === "string" ? b.xml : null }))
+      : undefined,
+    entitlementChoices: isObj(x.entitlementChoices)
+      ? Object.fromEntries(
+          Object.entries(x.entitlementChoices)
+            .filter((e): e is [string, Record<string, unknown>] => isObj(e[1]))
+            .map(([path, c]) => [path, { add: strArray(c.add), drop: strArray(c.drop) }]),
+        )
+      : undefined,
     expires: str(x.expires),
     certSerial: str(x.certSerial),
     certSerials: Array.isArray(x.certSerials) ? strArray(x.certSerials) : undefined,

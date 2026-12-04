@@ -80,8 +80,8 @@ export type EngineRequest = { id: number } & (
   /** Where the page's connection (or the relay at `link`) and the page are, as the relay sees them. */
   | { method: "relayEndpoints"; params: { link?: string } }
   | { method: "inspectIpa"; params: { bytes: Uint8Array } }
-  /** What an IPA's entitlements ask for, and what this team could give it. */
-  | { method: "entitlementOutlook"; params: { entitlements: (string | null)[]; freeAccount: boolean } }
+  /** Each App ID's entitlement list: what its bundles ask for, what else could be added, and what this team can give. */
+  | { method: "entitlementTable"; params: EntitlementTableRequest }
   | { method: "fetchBytes"; params: { url: string; op: string } }
   | { method: "fetchText"; params: { url: string } }
   | { method: "installApp"; params: { target: DeviceTarget; ipa: Uint8Array; request: InstallRequest; op: string } }
@@ -376,23 +376,51 @@ export interface EmbeddedProfile {
 }
 
 /**
- * Before installing, per capability an IPA asks for: "enable" (the install
- * turns it on), "needs_paid" (free accounts can't have it), "manual" (needs
- * setup this app doesn't do), "restricted" (Apple's approval or Apple's own
- * apps only), "app_groups" (its own group IDs belong to its developer),
- * "unknown".
+ * What a team can do about a capability: "kept" (every development profile
+ * has it), "enable" (the install turns it on), "needs_paid" (free accounts
+ * can't have it), "manual" (needs setup this app doesn't do), "restricted"
+ * (Apple's approval or Apple's own apps only), "app_groups" (group IDs:
+ * whose they are decides), "unknown".
  */
-export interface EntitlementWish {
-  entitlement: string;
+export type CapabilityOutlook = "kept" | "enable" | "needs_paid" | "manual" | "restricted" | "app_groups" | "unknown";
+
+/** One capability in an App ID's entitlement list on the install page. */
+export interface EntitlementRow {
+  /** Capability name; the page's choices name it so. */
   name: string;
-  outlook: "enable" | "needs_paid" | "manual" | "restricted" | "app_groups" | "unknown";
+  /** The entitlements it stands for: the ones its bundles name, or the one it would add. */
+  entitlements: string[];
+  /** Its bundles ask for it (on by default when grantable). */
+  declared: boolean;
+  outlook: CapabilityOutlook;
+  /** This team can give it here. */
+  grantable: boolean;
+  /** Often added to apps that don't ask for it: shown outside the fold. */
+  common: boolean;
 }
 
-/** After installing: what came of a capability the IPA asked for. */
+export interface EntitlementTableRequest {
+  /** Per App ID: an id the page chooses (its bundle path) and its bundles' entitlements XML. */
+  appIds: { id: string; entitlements: (string | null)[] }[];
+  freeTeam: boolean;
+  /** The IPA's own identifiers are kept (its own app groups are the team's). */
+  keepIds: boolean;
+  mainBundleId: string;
+  /** Every bundle's path (apps that read ALTAppGroups get a group). */
+  paths: string[];
+}
+
+/** One App ID's choices: declared capabilities to leave out, others to add, by name. */
+export interface EntitlementChoices {
+  add: string[];
+  drop: string[];
+}
+
+/** After installing: what came of a capability the IPA asked for (or the page added). */
 export interface CapabilityResult {
   entitlement: string;
   name: string;
-  outcome: "enabled" | "refused" | "needs_paid" | "manual" | "restricted" | "app_groups" | "unknown" | "missing";
+  outcome: "enabled" | "off" | "refused" | "needs_paid" | "manual" | "restricted" | "app_groups" | "unknown" | "missing";
   /** Apple's answer, for "refused". */
   detail?: string;
 }
@@ -423,7 +451,8 @@ export interface InstallRequest {
   /** Every bundle keeps the IPA's own identifier (the team's own build). */
   keepBundleIds?: boolean;
   displayName?: string | null;
-  increasedMemory: boolean;
+  /** Entitlement choices by the bundle path of each App ID's bundle. */
+  entitlements?: Record<string, EntitlementChoices>;
   /** Capabilities only paid teams get aren't asked for. */
   freeAccount?: boolean;
 }
@@ -569,7 +598,7 @@ export interface EngineResults {
   relayStatus: RelayStatus | null;
   relayEndpoints: Endpoints;
   inspectIpa: IpaInfo;
-  entitlementOutlook: EntitlementWish[];
+  entitlementTable: { id: string; rows: EntitlementRow[] }[];
   fetchBytes: Uint8Array;
   fetchText: string;
   installApp: InstallResult;

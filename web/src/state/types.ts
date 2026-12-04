@@ -121,6 +121,15 @@ export interface AppRecord {
    * what came of them ("enabled", or why it goes without).
    */
   capabilities?: { name: string; outcome: string; detail?: string }[];
+  /** Bundle path → installed identifier, for each bundle it kept. */
+  bundleIds?: Record<string, string>;
+  /**
+   * The bundles it kept (main app first) and their entitlements XML, so the
+   * Apps page can list each App ID's entitlements. Older records: none.
+   */
+  bundleEntitlements?: { path: string; name: string; xml: string | null }[];
+  /** The entitlement choices of the last install, by App ID bundle path (lib/entitlement-plan.ts). */
+  entitlementChoices?: Record<string, { add: string[]; drop: string[] }>;
   /** RFC 3339: the earliest profile expiry. */
   expires: string;
   /** Serial of the certificate it was signed with (profile-only refresh needs it). */

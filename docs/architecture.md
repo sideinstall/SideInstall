@@ -220,8 +220,11 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
 - **bundle ID**：預設每個 bundle ID 都加上團隊 ID（`com.example.app` → `com.example.app.TEAMID`，擴充功能跟著主程式），跟 SideStore 一樣。開發者裝自己的 build 時，安裝頁在條件成立時多兩個選項（2026-12-02，`web/src/lib/own-build.ts`）。條件在選好 IPA、本機解析時就知道（team 的 App ID 清單在打開安裝頁時就先問 Apple），不會在按下安裝前多一段等待：
   - **不重簽，直接安裝**：每個 app 和擴充功能裡的 `embedded.mobileprovision` 都包含這台 iPhone 的 UDID（或是企業描述檔）、還沒過期、App ID 對得上，就是 Development、Ad Hoc 或企業版匯出的 IPA。直接用 AFC 上傳、installation_proxy 安裝，不用 Apple ID，也不佔 App ID。憑證有沒有被撤銷這裡查不到，要等 iOS 安裝時擋。紀錄存 `asIs`，不能在這裡續簽，到期前要裝新的 build。IPA 有描述檔但沒包含這台或過期時，只顯示原因。
   - **保留原 bundle ID**：團隊已經有主程式的 App ID（例如在租來的 Mac 上用同一個 Apple ID 讓 Xcode 自動簽過），或 IPA 的簽章（entitlement 的 team ID，或內嵌描述檔的 TeamIdentifier）是這個團隊，就可以勾。勾了以後每個 bundle 都用 IPA 原本的 ID：團隊有的 App ID 直接沿用，沒有的就註冊；別的團隊擁有的 ID，Apple 會拒絕（`bundle_id_taken`），安裝失敗。App group 用 entitlement 寫的那些（團隊沒有就建立、指派給要它的 App ID），不建給 SideStore 類 App 用的 `ALTAppGroups` group。手機上已經有同 ID 的 App 會原地更新，資料保留。紀錄存 `keepsBundleIds`，重裝時照樣保留。
-- **權限（entitlement）**（2026-12-02）：簽章裡的 entitlement 一律來自描述檔，IPA 自己宣告的只拿來對照。
-  - 安裝前，engine 的 `entitlementOutlook` 列出 IPA 要的 capability 和這個團隊拿不拿得到（`siw-apple` 的 `capabilities.rs`），安裝頁先顯示。
+- **權限（entitlement）**（2026-12-02；逐 App ID 管理 2026-12-05）：簽章裡的 entitlement 一律來自描述檔，IPA 自己宣告的只拿來對照。
+  - 安裝前，安裝頁照擴充功能選項（各用 App ID／共用主程式描述檔／移除）和「保留原 bundle ID」列出會建立的 App ID（`web/src/lib/entitlement-plan.ts`，照 engine 的 `identifiers` 算），每個 App ID 一張清單，由 engine 的 `entitlementTable` 產生（`siw-apple` 的 `capabilities.rs` 判斷這個團隊給不給得了）。
+  - 每一項 capability 是一個勾選框：宣告了、給得了的預設勾（取消就是黃色「這次不給」）；宣告了、給不了的是灰色不能勾、紅字寫原因；沒宣告的預設不勾，常用的（Increased Memory Limit、Extended Virtual Addressing、Increased Debugging Memory Limit，`COMMON`）放在外面，其他放「其他權限」收合區，給得了的在上、給不了的在下。描述檔一定有的（get-task-allow、keychain-access-groups）只列一行。
+  - 選擇照 App ID 的 bundle path 傳給 `installApp` 的 `entitlements`（`{add, drop}`，用 capability 名稱）。engine 先套用到要開的 capability，再把描述檔裡有、但這個 App ID 沒給的 capability 從簽章拿掉（`BundleSign.leave_out`；App ID 之前開過的、別的工具開的也一樣），application-identifier 和 team-identifier 不會拿掉。
+  - 選擇和每個 bundle 的 entitlement XML 存在 App 紀錄（`entitlementChoices`、`bundleEntitlements`）。App 頁每個 App 有「權限」面板，改了以後要重新簽、重新安裝：從網址或來源裝的會重新下載，從檔案裝的要再選一次 IPA；其他工具裝的、舊紀錄沒有清單，要從安裝頁重裝一次。續簽時需要整個重裝的，也照存下來的選擇。
   - 安裝時自動在 App ID 上打開：免費帳號開得了的（Apple「Supported capabilities (iOS)」表的免費欄：HealthKit、HomeKit、Inter-App Audio、Wireless Accessory Configuration、Data Protection，加上 Increased Memory Limit），付費帳號再加 Network Extensions、Personal VPN、推播、Associated Domains、Siri 等。順序是 Increased Memory Limit（v1 API）、`updateAppId` 的 feature、App Groups。Apple 拒絕的只記下來，照樣安裝。
   - 要另外設定的（iCloud、Sign in with Apple、Apple Pay、Wallet）、要 Apple 核准的（multicast、Family Controls）、私有 entitlement 都不做。
   - 安裝後拿新描述檔的 entitlement 跟 IPA 要的比，結果（開了、Apple 拒絕、要付費帳號……）放在安裝結果和 App 紀錄的 `capabilities`。
@@ -232,7 +235,7 @@ Apple 的開發者 API 沒有 CORS 標頭，網頁必須用 Wisp 中繼，在網
   - 先讀 zip 的 central directory；沒改過的檔案直接沿用原本壓縮好的資料，只重新壓縮有改的檔案。
   - Mach-O 一個一個簽：先改 header，再用串流算雜湊。不要把整個執行檔讀進記憶體。
   - 輸出要可以重現：固定簽章時間，固定 zip 參數。Apple 開發憑證是 RSA，PKCS#1 v1.5 簽章每次結果都一樣，所以重產的檔案會完全相同，斷線可以續傳。
-  - 可選加上 Increased Memory Limit（`com.apple.developer.kernel.increased-memory-limit`）。
+  - 簽章的 entitlement 是描述檔的，減掉這次不給的（`leave_out`）。
 
 ## 7. 安裝、續簽、更新
 

@@ -107,6 +107,26 @@ const KNOWN: &[(&str, Capability)] = &[
     ("platform-application", cap("Private entitlement", Grant::Restricted)),
 ];
 
+/// Capabilities often given to apps that don't ask for them (emulators,
+/// JIT, LiveContainer): the install page shows them outside the fold.
+pub const COMMON: &[&str] = &["Increased Memory Limit", "Extended Virtual Addressing", "Increased Debugging Memory Limit"];
+
+/// Every capability an app could be given without asking for it, by name,
+/// with the entitlement that stands for it: one per name, leaving out what
+/// every profile has and the private entitlements.
+pub fn catalog() -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = vec![];
+    for (key, c) in KNOWN {
+        if key.ends_with(['.', '-']) || c.grant == Grant::Always || c.name == "Private entitlement" {
+            continue;
+        }
+        if !out.iter().any(|(n, _)| *n == c.name) {
+            out.push((c.name, key));
+        }
+    }
+    out
+}
+
 /// What an entitlement needs. Unknown keys: `None`.
 pub fn lookup(entitlement: &str) -> Option<Capability> {
     KNOWN.iter().find(|(k, _)| *k == entitlement).or_else(|| {
@@ -190,5 +210,22 @@ mod tests {
         assert_eq!(outlook("get-task-allow", true).1, Outlook::Kept);
         assert_eq!(outlook("com.example.x", true).1, Outlook::Unknown);
         assert_eq!(data_protection_value("NSFileProtectionComplete"), Some("complete"));
+    }
+
+    #[test]
+    fn the_catalog_has_one_entitlement_per_capability() {
+        let c = catalog();
+        let names: Vec<&str> = c.iter().map(|(n, _)| *n).collect();
+        let mut unique = names.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len());
+        assert!(c.contains(&("Increased Memory Limit", "com.apple.developer.kernel.increased-memory-limit")));
+        assert!(c.contains(&("HealthKit", "com.apple.developer.healthkit")));
+        assert!(c.contains(&("iCloud", "com.apple.developer.icloud-services")));
+        assert!(!names.contains(&"Debugging") && !names.contains(&"Private entitlement"));
+        for name in COMMON {
+            assert!(names.contains(name), "{name}");
+        }
     }
 }

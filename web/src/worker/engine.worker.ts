@@ -17,7 +17,7 @@ import init, {
   httpDebug,
   initLogging,
   inspectIpa,
-  entitlementOutlook,
+  entitlementTable,
   inspectPairingFile,
   openDeviceSession,
   pairPackets,
@@ -723,8 +723,8 @@ async function handle(req: EngineRequest): Promise<unknown> {
     }
     case "inspectIpa":
       return JSON.parse(inspectIpa(req.params.bytes));
-    case "entitlementOutlook":
-      return JSON.parse(entitlementOutlook(JSON.stringify(req.params.entitlements), req.params.freeAccount));
+    case "entitlementTable":
+      return JSON.parse(entitlementTable(JSON.stringify(req.params)));
     case "fetchBytes":
       return fetchBytes(dialer(), req.params.url, progress(req.params.op));
     case "fetchText":
