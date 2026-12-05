@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { EntitlementRow, IpaBundle, IpaInfo } from "../engine-client/protocol";
+import type { DeviceApp, EntitlementRow, IpaBundle, IpaInfo, ProfileSummary } from "../engine-client/protocol";
 import type { AppRecord } from "../state/types";
-import { choose, cleanChoices, isOn, newIdentifier, plannedAppIds, recordAppIds, sameChoices } from "./entitlement-plan";
+import { choose, cleanChoices, isOn, newIdentifier, plannedAppIds, recordAppIds, sameChoices, seenAppIds } from "./entitlement-plan";
 
 const TEAM = "ABCDE12345";
 
@@ -81,6 +81,49 @@ describe("recordAppIds", () => {
   it("has nothing to list for records without entitlements", () => {
     expect(recordAppIds({ ...record, bundleEntitlements: undefined })).toBeNull();
     expect(recordAppIds({ ...record, asIs: true })).toBeNull();
+  });
+});
+
+describe("seenAppIds", () => {
+  const record = {
+    bundleId: "com.example.app.ABCDE12345",
+    appIds: [{ identifier: "com.example.app.ABCDE12345" }, { identifier: "com.example.app.ABCDE12345.widget" }],
+  } as unknown as AppRecord;
+  const app = (over: Partial<DeviceApp>): DeviceApp => ({
+    bundleId: "com.example.app.ABCDE12345",
+    name: "Example",
+    version: "1",
+    build: "1",
+    path: null,
+    signer: null,
+    ...over,
+  });
+  const profile = (identifier: string, expires: string, entitlements: string[], valid = true): ProfileSummary => ({
+    valid,
+    applicationIdentifier: `${TEAM}.${identifier}`,
+    expires,
+    entitlements,
+  });
+
+  it("pairs each App ID with its newest profile, and the main app with its signature", () => {
+    const profiles = [
+      profile("com.example.app.ABCDE12345", "2026-12-01T00:00:00Z", ["old"]),
+      profile("com.example.app.ABCDE12345", "2026-12-09T00:00:00Z", ["new"]),
+      profile("com.example.app.ABCDE12345", "2027-01-01T00:00:00Z", ["broken"], false),
+      profile("com.example.app.ABCDE12345.widget.more", "2026-12-09T00:00:00Z", ["other"]),
+    ];
+    const seen = seenAppIds(record, [app({ entitlements: ["signed"] })], profiles);
+    expect(seen).toEqual([
+      { identifier: "com.example.app.ABCDE12345", main: true, profile: ["new"], signed: ["signed"] },
+      { identifier: "com.example.app.ABCDE12345.widget", main: false, profile: null, signed: null },
+    ]);
+  });
+
+  it("says when the iPhone lists nothing", () => {
+    expect(seenAppIds(record, [app({ bundleId: "com.other" })], [])).toBeNull();
+    expect(seenAppIds(record, [app({})], [])?.[0]).toMatchObject({ profile: null, signed: null });
+    const asIs = { ...record, appIds: [] } as AppRecord;
+    expect(seenAppIds(asIs, [app({})], [])?.map((i) => i.identifier)).toEqual(["com.example.app.ABCDE12345"]);
   });
 });
 

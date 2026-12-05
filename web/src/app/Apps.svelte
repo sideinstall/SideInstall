@@ -6,11 +6,21 @@
   import { cleanChoices, recordAppIds, sameChoices } from "../lib/entitlement-plan";
   import { t } from "../lib/i18n";
   import { href } from "../lib/routes";
-  import { app, saveState } from "../state/app-state.svelte";
+  import { app } from "../state/app-state.svelte";
   import type { AppRecord } from "../state/types";
-  import { appleAccount, appleForDevice, connectionReady, currentDevice, daysLeft, refreshApp, reinstallApp } from "./actions";
+  import {
+    appleAccount,
+    appleForDevice,
+    connectionReady,
+    currentDevice,
+    daysLeft,
+    forgetApp,
+    refreshApp,
+    reinstallApp,
+  } from "./actions";
   import Entitlements from "./Entitlements.svelte";
   import FoundApps from "./FoundApps.svelte";
+  import InstalledEntitlements from "./InstalledEntitlements.svelte";
 
   const s = $derived(app.state);
   const device = $derived(s ? currentDevice() : null);
@@ -73,8 +83,7 @@
     busy = key;
     progress = null;
     try {
-      const file = picked ? { bytes: new Uint8Array(await picked.arrayBuffer()), name: picked.name } : undefined;
-      const r = await reinstallApp(a, cleanChoices(drafts[key], ids), (e) => (progress = e), file);
+      const r = await reinstallApp(a, cleanChoices(drafts[key], ids), (e) => (progress = e), picked);
       drafts[r.bundleId] = JSON.parse(JSON.stringify(r.entitlementChoices ?? {}));
       messages[r.bundleId] = { ok: true, text: t("apps.entApplied") };
     } catch (e) {
@@ -88,9 +97,10 @@
 
   async function forget(a: AppRecord) {
     if (!s || !confirm(t("apps.forgetConfirm", { name: a.name }))) return;
-    s.apps = s.apps.filter((x) => x !== a);
-    await saveState();
+    await forgetApp(a);
   }
+
+  const megabytes = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
 
   function expiryText(iso: string): string {
     const d = daysLeft(iso);
@@ -148,6 +158,7 @@
             <span class="muted">{a.version} · {a.bundleId}</span>
             {#if a.origin.kind === "device"}<span class="muted">{t("apps.foundNote")}</span>{/if}
             {#if a.asIs}<span class="muted">{t("apps.asIs")}</span>{/if}
+            {#if a.keptIpa && a.origin.kind === "file"}<span class="muted">{t("apps.keptIpa", { size: megabytes(a.keptIpa.size) })}</span>{/if}
             <span class:warn={daysLeft(a.expires) <= 2} class:bad={daysLeft(a.expires) < 0}>{expiryText(a.expires)}</span>
             {#if busy === a.bundleId}
               <ProgressView event={progress} />
@@ -178,6 +189,7 @@
             <div class="ent-panel">
               {#if !ids}
                 <p class="muted small">{a.origin.kind === "device" ? t("apps.entFound") : t("apps.entUnknown")}</p>
+                <InstalledEntitlements app={a} {ready} disabled={busy !== null} only />
               {:else}
                 <Entitlements
                   {ids}
@@ -192,7 +204,7 @@
                 {#if !sameChoices(drafts[a.bundleId], a.entitlementChoices, ids)}
                   <p class="muted small">{t("apps.entApplyHint")}</p>
                   <div class="actions">
-                    {#if a.origin.kind === "file"}
+                    {#if a.origin.kind === "file" && !a.keptIpa}
                       <label class="button small file-button" class:disabled={!ready || busy !== null}>
                         {t("apps.entApplyFile")}
                         <input
@@ -217,6 +229,7 @@
                     </button>
                   </div>
                 {/if}
+                <InstalledEntitlements app={a} {ready} disabled={busy !== null} />
               {/if}
             </div>
           {/if}

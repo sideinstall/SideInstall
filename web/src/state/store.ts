@@ -272,6 +272,10 @@ export function sanitizeApp(x: unknown, w: Warnings): AppRecord | null {
     certSerial: str(x.certSerial),
     certSerials: Array.isArray(x.certSerials) ? strArray(x.certSerials) : undefined,
     origin: sanitizeOrigin(x.origin),
+    keptIpa:
+      isObj(x.keptIpa) && str(x.keptIpa.id) && typeof x.keptIpa.size === "number"
+        ? { id: str(x.keptIpa.id), size: x.keptIpa.size }
+        : undefined,
     icon: optStr(x.icon),
     installedAt: str(x.installedAt),
     refreshedAt: str(x.refreshedAt, str(x.installedAt)),

@@ -208,6 +208,81 @@ pub fn entitlement_table(request: String) -> Result<String, JsValue> {
     Ok(serde_json::to_string(&out).unwrap_or_else(|_| "[]".into()))
 }
 
+/// One capability of an installed app as the iPhone shows it, for apps
+/// without their IPA's entitlements (installed by another tool, or before
+/// they were kept): what its App ID's profile allows, and what its
+/// signature has.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    pub name: String,
+    pub entitlements: Vec<String>,
+    /// In the profile on the iPhone; None: no profile for this App ID.
+    pub allowed: Option<bool>,
+    /// In the app's signature; None: the iPhone didn't say.
+    pub signed: Option<bool>,
+    /// Every development profile has it.
+    pub kept: bool,
+}
+
+/// The capabilities named by a profile's entitlement keys and a
+/// signature's, by name. The app's identity (App ID, Team) is left out.
+pub fn seen(profile: Option<&[String]>, signed: Option<&[String]>) -> Vec<Seen> {
+    let mut rows: BTreeMap<String, Seen> = BTreeMap::new();
+    let keys = profile.into_iter().flatten().chain(signed.into_iter().flatten());
+    for key in keys {
+        let (cap, o) = capabilities::outlook(key, false);
+        let name = cap.map_or_else(|| key.clone(), |c| c.name.to_string());
+        if o == Outlook::Kept && (name == "App ID" || name == "Team") {
+            continue;
+        }
+        let row = rows.entry(name.clone()).or_insert_with(|| Seen {
+            name,
+            entitlements: vec![],
+            allowed: profile.map(|_| false),
+            signed: signed.map(|_| false),
+            kept: o == Outlook::Kept,
+        });
+        if !row.entitlements.contains(key) {
+            row.entitlements.push(key.clone());
+        }
+        if profile.is_some_and(|p| p.contains(key)) {
+            row.allowed = Some(true);
+        }
+        if signed.is_some_and(|s| s.contains(key)) {
+            row.signed = Some(true);
+        }
+    }
+    rows.into_values().collect()
+}
+
+#[derive(Deserialize)]
+struct SeenAppId {
+    id: String,
+    profile: Option<Vec<String>>,
+    signed: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct SeenOut {
+    id: String,
+    rows: Vec<Seen>,
+}
+
+/// The Apps page's view of an installed app's entitlements. `request`:
+/// `[{id, profile: [key]|null, signed: [key]|null}]`. Resolves JSON
+/// `[{id, rows: [Seen]}]`.
+#[wasm_bindgen(js_name = entitlementView)]
+pub fn entitlement_view(request: String) -> Result<String, JsValue> {
+    let req: Vec<SeenAppId> =
+        serde_json::from_str(&request).map_err(|e| step_error("entitlements", "bad_request", e.to_string()))?;
+    let out: Vec<SeenOut> = req
+        .into_iter()
+        .map(|a| SeenOut { rows: seen(a.profile.as_deref(), a.signed.as_deref()), id: a.id })
+        .collect();
+    Ok(serde_json::to_string(&out).unwrap_or_else(|_| "[]".into()))
+}
+
 /// The `updateAppId` change that turns a capability on, if one does:
 /// (feature key, value).
 pub fn feature_for(key: &str, value: &Value) -> Option<(&'static str, serde_json::Value)> {
@@ -436,6 +511,36 @@ mod tests {
         let refused = BTreeMap::from([("App Groups".to_string(), "taken".to_string())]);
         assert_eq!(outcome(&Dictionary::new(), &refused, true), "refused");
         assert_eq!(outcome(&Dictionary::new(), &none, true), "app_groups");
+    }
+
+    #[test]
+    fn an_installed_app_shows_what_its_app_id_allows_and_what_it_has() {
+        let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let profile = keys(&[
+            "application-identifier",
+            "com.apple.developer.team-identifier",
+            "get-task-allow",
+            "keychain-access-groups",
+            "com.apple.developer.kernel.increased-memory-limit",
+            "com.apple.developer.healthkit",
+            "com.apple.developer.healthkit.access",
+        ]);
+        let signed = keys(&["application-identifier", "get-task-allow", "com.apple.developer.healthkit", "com.example.mine"]);
+        let rows = seen(Some(&profile), Some(&signed));
+        let shown: Vec<(&str, Option<bool>, Option<bool>, bool)> =
+            rows.iter().map(|r| (r.name.as_str(), r.allowed, r.signed, r.kept)).collect();
+        assert_eq!(shown, [
+            ("Debugging", Some(true), Some(true), true),
+            ("HealthKit", Some(true), Some(true), false),
+            ("Increased Memory Limit", Some(true), Some(false), false),
+            ("Keychain Sharing", Some(true), Some(false), true),
+            ("com.example.mine", Some(false), Some(true), false),
+        ]);
+        assert_eq!(rows[1].entitlements, ["com.apple.developer.healthkit", "com.apple.developer.healthkit.access"]);
+        // An extension: the iPhone lists no signature for it.
+        let ext = seen(Some(&profile), None);
+        assert!(ext.iter().all(|r| r.allowed == Some(true) && r.signed.is_none()));
+        assert!(seen(None, None).is_empty());
     }
 
     #[test]

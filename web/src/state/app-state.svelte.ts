@@ -21,6 +21,7 @@ import {
   type StoredRecordV1,
 } from "./store";
 import { memoryKv } from "./idb";
+import { clearIpas } from "./ipa-store";
 import type { StateV1 } from "./types";
 import {
   newVaultKey,
@@ -364,6 +365,7 @@ export async function resetAllData(): Promise<void> {
   app.error = null;
   setLoaded(defaultState());
   await runWrite();
+  await clearIpas();
 }
 
 /**

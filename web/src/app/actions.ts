@@ -16,12 +16,15 @@ import type {
   PairResult,
   ProgressEvent,
   NetworkPeer,
+  SeenEntitlement,
 } from "../engine-client/protocol";
 import { thisDeviceHost, type HostVia } from "../lib/device-host";
 import { t } from "../lib/i18n";
+import { seenAppIds } from "../lib/entitlement-plan";
 import { asIsCheck } from "../lib/own-build";
 import { app, saveState } from "../state/app-state.svelte";
 import { adoptedRecord, findSignedApps, liveSerials, type FoundApp } from "../state/adopt";
+import { KEEPING_IPAS, keepIpa, keptIpa, pruneIpas } from "../state/ipa-store";
 import type { AppleRecord, AppRecord, DeviceRecord, IpaOrigin, StateV1 } from "../state/types";
 import { sameAppleId } from "../state/store";
 
@@ -480,6 +483,10 @@ export interface InstallOptions {
   entitlements?: Record<string, EntitlementChoices>;
   /** Set when Apple had no room for a certificate and the user picked one to revoke. */
   revokeSerial?: string | null;
+  /** The picked file (a file install): kept in this browser for reinstalls (state/ipa-store.ts). */
+  keepFile?: Blob;
+  /** Reinstalling from the IPA kept for it: the record keeps pointing at it. */
+  keptIpa?: AppRecord["keptIpa"];
 }
 
 /** Installs `ipa` on the current device, signed with its Apple ID (or `account`), and records it. */
@@ -515,18 +522,54 @@ export async function installIpa(
     entitlements: options.entitlements && plain(options.entitlements),
     freeAccount: apple.freeAccount,
   };
+  // The picked file goes into this browser while it installs.
+  const keepFile = KEEPING_IPAS && origin.kind === "file" ? options.keepFile : undefined;
+  const keepId = uuid();
+  const keeping = keepFile ? keepIpa(keepId, keepFile, origin.kind === "file" ? origin.fileName : "") : null;
   const { op, done } = engine.operation(onProgress);
   let result: InstallResult;
   try {
     result = await engine
       .call("installApp", { target: target(device), ipa, request, op }, [ipa.buffer])
       .catch((e) => keepAppleState(e, apple.email));
+  } catch (e) {
+    if (keeping) void keeping.then(pruneKeptIpas);
+    throw e;
   } finally {
     done();
     // It may have registered App IDs.
     appIdLists.clear();
   }
-  return recordInstall(result, device, origin, options, previous, apple, info);
+  let kept: AppRecord["keptIpa"];
+  if (keepFile && keeping && (await keeping)) kept = { id: keepId, size: keepFile.size };
+  else if (origin.kind === "file" && options.keptIpa) kept = plain(options.keptIpa);
+  return recordInstall(result, device, origin, options, previous, apple, info, kept);
+}
+
+/** Deletes the kept IPAs no app record points at. */
+export async function pruneKeptIpas(): Promise<void> {
+  const ids = (app.state?.apps ?? []).map((a) => a.keptIpa?.id).filter((x): x is string => !!x);
+  await pruneIpas(new Set(ids));
+}
+
+/** The IPA kept in this browser for `a`, or null (none, or the browser cleared it). */
+async function keptBytes(a: AppRecord): Promise<Uint8Array | null> {
+  if (a.origin.kind !== "file" || !a.keptIpa) return null;
+  const k = await keptIpa(a.keptIpa.id);
+  if (!k) {
+    a.keptIpa = undefined;
+    await saveState();
+    return null;
+  }
+  return new Uint8Array(await k.file.arrayBuffer());
+}
+
+/** Takes `a` off the list (the app stays on the iPhone) with its kept IPA. */
+export async function forgetApp(a: AppRecord): Promise<void> {
+  const s = state();
+  s.apps = s.apps.filter((x) => x !== a);
+  await saveState();
+  await pruneKeptIpas();
 }
 
 /** The team's App ID identifiers, per Apple ID and team, for a few minutes. */
@@ -613,6 +656,7 @@ async function recordInstall(
   previous: AppRecord | undefined,
   apple: AppleRecord,
   info: IpaInfo,
+  keptIpa: AppRecord["keptIpa"],
 ): Promise<AppRecord> {
   const s = state();
   const kept = info.bundles
@@ -640,6 +684,7 @@ async function recordInstall(
     expires: r.app.expires ?? new Date(Date.now() + 7 * 86400_000).toISOString(),
     certSerial: r.app.certSerial,
     origin,
+    keptIpa,
     icon: r.app.icon ?? previous?.icon,
     installedAt: previous?.installedAt ?? nowIso(),
     refreshedAt: nowIso(),
@@ -652,6 +697,7 @@ async function recordInstall(
   if (options.displayName) record.name = options.displayName;
   s.apps = [...s.apps.filter((a) => !(a.deviceId === device.id && a.bundleId === record.bundleId)), record];
   await saveState();
+  await pruneKeptIpas();
   return record;
 }
 
@@ -711,11 +757,16 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
       t(r.needsReinstall === "certificate" ? "apps.foundCertGone" : "apps.foundAppIdGone", { name: a.name }),
     );
   }
+  let ipa: Uint8Array;
   if (a.origin.kind === "file") {
-    throw new Error(`${a.name} needs a full reinstall (${r.needsReinstall}), and it came from a file: install it again from the Install page.`);
+    const kept = await keptBytes(a);
+    if (!kept) {
+      throw new Error(`${a.name} needs a full reinstall (${r.needsReinstall}), and it came from a file: install it again from the Install page.`);
+    }
+    ipa = kept;
+  } else {
+    ipa = await downloadIpa(a.origin.kind === "url" ? a.origin.url : a.origin.versionUrl, onProgress);
   }
-  const url = a.origin.kind === "url" ? a.origin.url : a.origin.versionUrl;
-  const ipa = await downloadIpa(url, onProgress);
   await installIpa(
     ipa,
     a.origin,
@@ -725,6 +776,7 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
       keepBundleIds: a.keepsBundleIds,
       displayName: null,
       entitlements: a.entitlementChoices,
+      keptIpa: a.keptIpa,
     },
     onProgress,
     apple,
@@ -735,26 +787,30 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
 /**
  * Installs an app again with new entitlement choices: the signature holds
  * its entitlements, so they only change with a new one. Downloads it from
- * where it came from, or takes `file` (the IPA picked again); the rest of
- * its last install's settings stay.
+ * where it came from, takes the IPA kept in this browser, or `file` (the
+ * IPA picked again); the rest of its last install's settings stay.
  */
 export async function reinstallApp(
   a: AppRecord,
   entitlements: Record<string, EntitlementChoices> | undefined,
   onProgress: (e: ProgressEvent) => void,
-  file?: { bytes: Uint8Array; name: string },
+  file?: File,
 ): Promise<AppRecord> {
   const apple = a.appleId ? appleAccount(a.appleId) : appleForDevice(currentDevice());
   if (!apple) throw new Error(t("apps.noAppleFor", { name: a.name, email: a.appleId ?? "?" }));
   let ipa: Uint8Array;
   let origin = a.origin;
+  let keptIpa: AppRecord["keptIpa"];
   if (file) {
-    ipa = file.bytes;
+    ipa = new Uint8Array(await file.arrayBuffer());
     origin = { kind: "file", fileName: file.name };
   } else if (a.origin.kind === "url" || a.origin.kind === "source") {
     ipa = await downloadIpa(a.origin.kind === "url" ? a.origin.url : a.origin.versionUrl, onProgress);
   } else {
-    throw new Error(t("apps.entNeedsFile", { name: a.name }));
+    keptIpa = a.keptIpa && plain(a.keptIpa);
+    const kept = await keptBytes(a);
+    if (!kept) throw new Error(t("apps.entNeedsFile", { name: a.name }));
+    ipa = kept;
   }
   const info = await inspectIpa(ipa);
   const main = info.bundles.find((b) => b.kind === "app");
@@ -770,10 +826,51 @@ export async function reinstallApp(
       keepBundleIds: a.keepsBundleIds,
       displayName: null,
       entitlements,
+      keepFile: file,
+      keptIpa,
     },
     onProgress,
     apple,
   );
+}
+
+/** One App ID of an installed app as the iPhone shows it (InstalledEntitlements.svelte). */
+export interface SeenAppId {
+  identifier: string;
+  main: boolean;
+  /** There's a profile for it on the iPhone. */
+  profile: boolean;
+  /** The iPhone listed its signature's entitlements. */
+  signed: boolean;
+  rows: SeenEntitlement[];
+}
+
+/**
+ * What an installed app's App IDs allow (their profiles on the iPhone) and
+ * what it has (its signature, as the iPhone lists it): for apps without
+ * their IPA's entitlements, to see, not to change. Null: it isn't on the
+ * iPhone.
+ */
+export async function installedEntitlements(a: AppRecord): Promise<SeenAppId[] | null> {
+  const device = state().devices.find((d) => d.id === a.deviceId);
+  if (!device) throw new Error("That app's device was removed.");
+  await connectDevice(device);
+  const apps = await engine.call("deviceListApps", { target: target(device) });
+  const profiles = await engine.call("deviceListProfiles", { target: target(device) });
+  const ids = seenAppIds(a, apps, profiles);
+  if (!ids) return null;
+  const out = await engine.call(
+    "entitlementView",
+    ids.map((i) => ({ id: i.identifier, profile: i.profile, signed: i.signed })),
+  );
+  const rows = new Map(out.map((x) => [x.id, x.rows]));
+  return ids.map((i) => ({
+    identifier: i.identifier,
+    main: i.main,
+    profile: i.profile !== null,
+    signed: i.signed !== null,
+    rows: rows.get(i.identifier) ?? [],
+  }));
 }
 
 // ---------------------------------------------------------------- apps found on the iPhone

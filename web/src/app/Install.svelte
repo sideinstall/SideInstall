@@ -32,6 +32,8 @@
   const sourceBundle = params.get("bundle");
 
   let bytes: Uint8Array | null = null;
+  /** The picked file (a file install): kept in this browser once installed. */
+  let picked: File | null = null;
   let origin = $state<IpaOrigin | null>(null);
   let info = $state<IpaInfo | null>(null);
   let size = $state(0);
@@ -122,6 +124,7 @@
     if (!file) return;
     busy = true;
     try {
+      picked = file;
       await load(new Uint8Array(await file.arrayBuffer()), { kind: "file", fileName: file.name });
     } finally {
       busy = false;
@@ -175,6 +178,7 @@
           displayName: displayName.trim() || null,
           entitlements: cleanChoices(choices, planned),
           revokeSerial,
+          keepFile: origin.kind === "file" ? (picked ?? undefined) : undefined,
         },
         (e) => (progress = e),
       );

@@ -18,6 +18,7 @@
     snapshotState,
   } from "../../state/app-state.svelte";
   import { exportBlob, importState, ImportError, saveBlobAs, type ImportMode } from "../../state/export";
+  import { clearIpas, keptIpaTotal } from "../../state/ipa-store";
   import { keyErrorText } from "../../lib/key-errors";
   import {
     createPasskey,
@@ -169,7 +170,21 @@
     run(async () => {
       if (!confirm(t("data.resetConfirm"))) return t("data.cancelled");
       await resetAllData();
+      kept = await keptIpaTotal();
       return t("data.resetDone");
+    });
+
+  /** IPAs kept in this browser for reinstalls (state/ipa-store.ts). */
+  let kept = $state<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
+  void keptIpaTotal().then((k) => (kept = k));
+
+  const doClearIpas = () =>
+    run(async () => {
+      await clearIpas();
+      for (const a of s?.apps ?? []) delete a.keptIpa;
+      await saveState();
+      kept = await keptIpaTotal();
+      return t("data.clearIpasDone");
     });
 </script>
 
@@ -277,6 +292,10 @@
     </p>
     {#if !app.persisted}
       <button class="button secondary" type="button" disabled={busy} onclick={doPersist}>{t("data.persist")}</button>
+    {/if}
+    {#if kept.count}
+      <p class="muted">{t("data.keptIpas", { count: kept.count, size: `${(kept.bytes / 1e6).toFixed(1)} MB` })}</p>
+      <button class="button secondary" type="button" disabled={busy} onclick={doClearIpas}>{t("data.clearIpas")}</button>
     {/if}
   </section>
 

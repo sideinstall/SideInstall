@@ -142,6 +142,11 @@ export interface AppRecord {
   /** Email of the Apple ID it was signed with: refreshes use that one. Older records: none (the current one). */
   appleId?: string;
   origin: IpaOrigin;
+  /**
+   * Its IPA, kept in this browser (installed from a file;
+   * state/ipa-store.ts) so a reinstall doesn't ask for the file again.
+   */
+  keptIpa?: { id: string; size: number };
   /** Small PNG as a data: URL. */
   icon?: string;
   installedAt: string;

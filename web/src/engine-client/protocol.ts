@@ -82,6 +82,7 @@ export type EngineRequest = { id: number } & (
   | { method: "inspectIpa"; params: { bytes: Uint8Array } }
   /** Each App ID's entitlement list: what its bundles ask for, what else could be added, and what this team can give. */
   | { method: "entitlementTable"; params: EntitlementTableRequest }
+  | { method: "entitlementView"; params: EntitlementViewRequest }
   | { method: "fetchBytes"; params: { url: string; op: string } }
   | { method: "fetchText"; params: { url: string } }
   | { method: "installApp"; params: { target: DeviceTarget; ipa: Uint8Array; request: InstallRequest; op: string } }
@@ -277,6 +278,8 @@ export interface DeviceApp {
   build: string | null;
   path: string | null;
   signer: string | null;
+  /** Its signature's entitlement keys, when the iPhone lists them. */
+  entitlements?: string[] | null;
 }
 
 export interface ProfileSummary {
@@ -291,6 +294,8 @@ export interface ProfileSummary {
   expires?: string;
   /** Development certificates it allows (hex serials). */
   certSerials?: string[];
+  /** The entitlement keys it allows. */
+  entitlements?: string[] | null;
 }
 
 // ---- Apple (shapes from crates/siw-apple)
@@ -398,6 +403,24 @@ export interface EntitlementRow {
   /** Often added to apps that don't ask for it: shown outside the fold. */
   common: boolean;
 }
+
+/**
+ * One capability of an installed app as the iPhone shows it (an app
+ * without its IPA's entitlements): its App ID's profile and its signature.
+ */
+export interface SeenEntitlement {
+  name: string;
+  entitlements: string[];
+  /** In its App ID's profile; null: no profile on the iPhone for it. */
+  allowed: boolean | null;
+  /** In its signature; null: the iPhone didn't say. */
+  signed: boolean | null;
+  /** Every development profile has it. */
+  kept: boolean;
+}
+
+/** Per App ID: an id the page chooses, and the entitlement keys of its profile and of its signature. */
+export type EntitlementViewRequest = { id: string; profile: string[] | null; signed: string[] | null }[];
 
 export interface EntitlementTableRequest {
   /** Per App ID: an id the page chooses (its bundle path) and its bundles' entitlements XML. */
@@ -599,6 +622,7 @@ export interface EngineResults {
   relayEndpoints: Endpoints;
   inspectIpa: IpaInfo;
   entitlementTable: { id: string; rows: EntitlementRow[] }[];
+  entitlementView: { id: string; rows: SeenEntitlement[] }[];
   fetchBytes: Uint8Array;
   fetchText: string;
   installApp: InstallResult;

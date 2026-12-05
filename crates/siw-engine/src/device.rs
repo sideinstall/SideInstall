@@ -165,6 +165,14 @@ fn plist_text(v: &plist::Value, key: &str) -> Option<String> {
     v.as_dictionary().and_then(|d| d.get(key)).and_then(|x| x.as_string()).map(str::to_string)
 }
 
+/// The keys of an `Entitlements` dictionary, sorted; None when there is none.
+fn entitlement_keys(d: Option<&plist::Dictionary>) -> Option<Vec<String>> {
+    let ents = d?.get("Entitlements")?.as_dictionary()?;
+    let mut keys: Vec<String> = ents.keys().cloned().collect();
+    keys.sort();
+    Some(keys)
+}
+
 /// The plist inside a .mobileprovision (CMS-signed): its XML part.
 pub fn profile_plist(profile: &[u8]) -> Option<plist::Dictionary> {
     let start = profile.windows(5).position(|w| w == b"<?xml")?;
@@ -198,6 +206,7 @@ pub fn profile_summary(profile: &[u8]) -> Json {
         "created": date_text(d.get("CreationDate")),
         "expires": date_text(d.get("ExpirationDate")),
         "certSerials": certificate_serials(&d),
+        "entitlements": entitlement_keys(Some(&d)),
     })
 }
 
@@ -232,7 +241,8 @@ impl DeviceSession {
         self.info.clone()
     }
 
-    /// User apps as JSON: [{bundleId, name, version, build, path, signer}].
+    /// User apps as JSON: [{bundleId, name, version, build, path, signer,
+    /// entitlements}].
     #[wasm_bindgen(js_name = listApps)]
     pub fn list_apps(&self) -> Promise {
         let inner = self.inner.clone();
@@ -251,6 +261,8 @@ impl DeviceSession {
                         "build": plist_text(v, "CFBundleVersion"),
                         "path": plist_text(v, "Path"),
                         "signer": plist_text(v, "SignerIdentity"),
+                        // Its signature's, when the iPhone lists them.
+                        "entitlements": entitlement_keys(v.as_dictionary()),
                     })
                 })
                 .collect();
@@ -660,6 +672,7 @@ mod tests {
         assert_eq!(s["teamName"], "Team");
         assert_eq!(s["applicationIdentifier"], "ABCDE12345.com.example.app.ABCDE12345");
         assert_eq!(s["certSerials"], json!([serial]));
+        assert_eq!(s["entitlements"], json!(["application-identifier"]));
     }
 
     /// A CopyAll answer as misagent frames it.
