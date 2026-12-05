@@ -26,11 +26,13 @@
   let purpose = $state<RelayPurpose>(untrack(() => initialPurpose));
   let target = $state<RelayTarget>("lan");
   let keepalive = $state<Keepalive>("ish");
+  /** Keep the page's IPAs (lib/ipa-storage.ts): off on a computer, on in Swift Playgrounds. */
+  let storeOn = $state<Record<"unix" | "swift", boolean>>({ unix: false, swift: true });
   let os = $state<Os>((localStorage.getItem(OS_KEY) as Os | null) ?? (/Windows/.test(navigator.userAgent) ? "windows" : "unix"));
   $effect(() => localStorage.setItem(OS_KEY, os));
 
   const SITE = SITE_URL.replace(/\/$/, "");
-  const command = $derived(unixCommand(SITE, purpose, target, target === "self" ? keepalive : "none"));
+  const command = $derived(unixCommand(SITE, purpose, target, target === "self" ? keepalive : "none", storeOn.unix));
   const windowsCommand = $derived(["wispproxy-lite-windows-x86_64.exe", ...relayArgs(purpose, target)].join(" "));
   let copied = $state<string | null>(null);
 
@@ -46,7 +48,7 @@
         .catch(() => (swiftFailed = true));
     });
   });
-  const swiftText = $derived(swiftSource === null ? "" : swiftWithSettings(swiftSource, purpose, target));
+  const swiftText = $derived(swiftSource === null ? "" : swiftWithSettings(swiftSource, purpose, target, storeOn.swift));
 
   async function copy(text: string, key: string, ev: Event) {
     const field = (ev.currentTarget as HTMLElement).closest(".copyable")?.querySelector("input, textarea") as
@@ -100,6 +102,13 @@
       </fieldset>
       <small class="muted">{t(keepalive === "ish" ? "relay.keepalive.ishHint" : "relay.keepalive.noneHint")}</small>
     {/if}
+    {#if purpose === "sign"}
+      <label class="check">
+        <input type="checkbox" bind:checked={storeOn.unix} />
+        <span>{t("relay.store")}</span>
+      </label>
+      {#if storeOn.unix}<small class="muted">{t("relay.storeUnix")}</small>{/if}
+    {/if}
     <div class="copyable row">
       <input class="mono" type="text" readonly value={command} aria-label={t("pair.helper.unix")} />
       <button class="button secondary small" type="button" onclick={(e) => copy(command, "unix", e)}>
@@ -110,6 +119,13 @@
     {#if target === "self"}<small class="muted">{t("relay.unix.self")}</small>{/if}
   {:else}
     <p class="muted small">{t("pair.swift.intro")}</p>
+    {#if purpose === "sign"}
+      <label class="check">
+        <input type="checkbox" bind:checked={storeOn.swift} />
+        <span>{t("relay.store")}</span>
+      </label>
+      {#if storeOn.swift}<small class="muted">{t("relay.storeSwift")}</small>{/if}
+    {/if}
     <div class="copyable">
       <textarea class="mono code-box" readonly aria-label="wisp-relay.swift" value={swiftSource !== null ? swiftText : swiftFailed ? "" : t("pair.swift.loading")}></textarea>
       <div class="actions">

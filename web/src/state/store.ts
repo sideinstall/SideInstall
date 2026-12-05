@@ -7,6 +7,7 @@
 // StoredRecord. Everything else the app keeps (IPAs in OPFS, the Worker's
 // tailscale node cache) lives elsewhere.
 
+import { sanitizeStorage } from "../lib/ipa-storage";
 import { defaultSettings, loadSettings, type SettingsV1 } from "./settings";
 import type {
   AppIdRecord,
@@ -276,6 +277,10 @@ export function sanitizeApp(x: unknown, w: Warnings): AppRecord | null {
       isObj(x.keptIpa) && str(x.keptIpa.id) && typeof x.keptIpa.size === "number"
         ? { id: str(x.keptIpa.id), size: x.keptIpa.size }
         : undefined,
+    storedIpa:
+      isObj(x.storedIpa) && str(x.storedIpa.name) && typeof x.storedIpa.size === "number"
+        ? { name: str(x.storedIpa.name), size: x.storedIpa.size }
+        : undefined,
     icon: optStr(x.icon),
     installedAt: str(x.installedAt),
     refreshedAt: str(x.refreshedAt, str(x.installedAt)),
@@ -389,6 +394,7 @@ export function migrateState(input: unknown): MigrationResult {
     apps,
     sources,
     reminders: { ...reminders, daysBefore: int(reminders.daysBefore, 1, 0, 60) },
+    storage: raw.storage === undefined ? undefined : sanitizeStorage(raw.storage),
   };
   return { state, warnings: w, migrated };
 }

@@ -150,6 +150,9 @@ const MAX_REDIRECTS: usize = 5;
 /// What [`Client::download`] keeps of a non-2xx answer's body.
 const ERROR_BODY: usize = 64 * 1024;
 
+/// The pieces [`Client::upload`] writes a body in.
+const UPLOAD_PIECE: usize = 256 * 1024;
+
 pub struct Client {
     connector: Rc<dyn Connector>,
     timeout: Duration,
@@ -257,6 +260,36 @@ impl Client {
             if let Some(c) = undone {
                 trace('*', &format!("Decoded the {c} body: {sent} → {} bytes", body.len()));
             }
+            Ok(Response { status: head.status, headers: head.headers, body })
+        })
+        .await
+    }
+
+    /// Sends `req` with `body` (in place of `req.body`) written in pieces,
+    /// `progress(sent, total)` after each, and reads the answer whole (up
+    /// to the body limit). The timeout applies to each piece and to the
+    /// answer, not to the whole upload, so a big body over a slow link
+    /// still goes. A fresh connection; no redirects are followed.
+    pub async fn upload(&self, req: Request, body: &[u8], progress: &mut dyn FnMut(u64, u64)) -> Result<Response, Error> {
+        let url = Url::parse(&req.url)?;
+        let head = h1::request_head(&req.method, &url, &req.headers, body.len())?;
+        let mut conn = time::timeout(self.timeout, self.open(&url)).await?;
+        time::timeout(self.timeout, conn.write_all(&head)).await?;
+        let total = body.len() as u64;
+        let mut sent = 0u64;
+        for piece in body.chunks(UPLOAD_PIECE) {
+            time::timeout(self.timeout, conn.write_all(piece)).await?;
+            sent += piece.len() as u64;
+            progress(sent, total);
+        }
+        time::timeout(self.timeout, async {
+            let mut head = conn.read_head().await?;
+            while (100..200).contains(&head.status) && head.status != 101 {
+                head = conn.read_head().await?;
+            }
+            let framing = h1::framing(&req.method, &head)?;
+            let body = h1::Body::new(conn, framing).read_all(self.max_body).await?;
+            let (body, _) = coding::decode(&head.headers, body, self.max_body)?;
             Ok(Response { status: head.status, headers: head.headers, body })
         })
         .await
@@ -399,6 +432,24 @@ mod tests {
         assert!(matches!(small.send(Request::get("http://a.test/")).await, Err(Error::TooLarge)));
         assert!(matches!(client.send(Request::get("http://b.test/")).await, Err(Error::Connect(_))));
         assert!(matches!(client.send(Request::get("gopher://b.test/")).await, Err(Error::Url(_))));
+    }
+
+    #[tokio::test]
+    async fn upload_writes_the_body_in_pieces() {
+        let c = canned(&[("a.test:80", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")]);
+        let body = vec![7u8; UPLOAD_PIECE * 2 + 5];
+        let mut steps = vec![];
+        let r = Client::new(c.clone())
+            .upload(Request::new("PUT", "http://a.test/IPAs/A%20B.ipa"), &body, &mut |sent, total| steps.push((sent, total)))
+            .await
+            .unwrap();
+        assert_eq!(r.status, 201);
+        let total = body.len() as u64;
+        assert_eq!(steps, [(UPLOAD_PIECE as u64, total), (2 * UPLOAD_PIECE as u64, total), (total, total)]);
+        let sent = c.sent.borrow()[0].1.borrow().clone();
+        let head = format!("PUT /IPAs/A%20B.ipa HTTP/1.1\r\nHost: a.test\r\nAccept: */*\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n");
+        assert_eq!(&sent[..head.len()], head.as_bytes());
+        assert_eq!(&sent[head.len()..], &body[..]);
     }
 
     #[tokio::test]

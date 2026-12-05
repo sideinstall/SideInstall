@@ -21,6 +21,16 @@ import type {
 import { thisDeviceHost, type HostVia } from "../lib/device-host";
 import { t } from "../lib/i18n";
 import { seenAppIds } from "../lib/entitlement-plan";
+import {
+  fileUrl,
+  ipaEntries,
+  parseMultistatus,
+  storageBase,
+  storageHeaders,
+  storedName,
+  type DavEntry,
+  type StorageSetting,
+} from "../lib/ipa-storage";
 import { asIsCheck } from "../lib/own-build";
 import { app, saveState } from "../state/app-state.svelte";
 import { adoptedRecord, findSignedApps, liveSerials, type FoundApp } from "../state/adopt";
@@ -487,6 +497,10 @@ export interface InstallOptions {
   keepFile?: Blob;
   /** Reinstalling from the IPA kept for it: the record keeps pointing at it. */
   keptIpa?: AppRecord["keptIpa"];
+  /** Installing an IPA from the IPA storage: the record points at it (no upload). */
+  storedIpa?: AppRecord["storedIpa"];
+  /** keepFile couldn't be saved to the IPA storage (the install itself went on). */
+  onStoreError?: (e: unknown) => void;
 }
 
 /** Installs `ipa` on the current device, signed with its Apple ID (or `account`), and records it. */
@@ -543,7 +557,96 @@ export async function installIpa(
   let kept: AppRecord["keptIpa"];
   if (keepFile && keeping && (await keeping)) kept = { id: keepId, size: keepFile.size };
   else if (origin.kind === "file" && options.keptIpa) kept = plain(options.keptIpa);
-  return recordInstall(result, device, origin, options, previous, apple, info, kept);
+  // A picked file goes to the IPA storage, when there is one.
+  let stored = origin.kind === "file" && options.storedIpa ? plain(options.storedIpa) : undefined;
+  if (origin.kind === "file" && options.keepFile && !stored && storageOn()) {
+    try {
+      stored = await storeIpa(new Uint8Array(await options.keepFile.arrayBuffer()), origin.fileName, onProgress);
+    } catch (e) {
+      options.onStoreError?.(e);
+    }
+  }
+  return recordInstall(result, device, origin, options, previous, apple, info, kept, stored);
+}
+
+// ---------------------------------------------------------------- IPA storage
+
+/** Where IPAs are kept (lib/ipa-storage.ts); off unless set. */
+export function storageSetting(): StorageSetting {
+  return app.state?.storage ?? { kind: "off" };
+}
+
+/** Whether the IPA storage is set up. */
+export function storageOn(): boolean {
+  return storageBase(storageSetting()) !== null;
+}
+
+function storageRoot(): string {
+  const base = storageBase(storageSetting());
+  if (!base) throw new Error(t("storage.off"));
+  return base;
+}
+
+function storageError(status: number, text: string): Error {
+  const why = status === 401 || status === 403 ? t("storage.denied") : `HTTP ${status}`;
+  return Object.assign(new Error(t("storage.failed", { why })), { detail: text.slice(0, 200) });
+}
+
+/** The IPAs in the storage folder, newest first. */
+export async function listStoredIpas(): Promise<DavEntry[]> {
+  const r = await engine.call("davSend", {
+    method: "PROPFIND",
+    url: storageRoot(),
+    headers: [...storageHeaders(storageSetting()), ["Depth", "1"], ["Content-Type", "application/xml"]],
+  });
+  if (r.status === 404) return [];
+  if (r.status !== 207) throw storageError(r.status, r.text);
+  return ipaEntries(parseMultistatus(r.text)).sort((a, b) => Date.parse(b.modified ?? "") - Date.parse(a.modified ?? "") || a.name.localeCompare(b.name));
+}
+
+/**
+ * Keeps `ipa` (picked as `fileName`) in the storage folder: under that
+ * name, or with " (2)"… when another file has it; a file of the same name
+ * and size already there is taken as it is.
+ */
+export async function storeIpa(ipa: Uint8Array, fileName: string, onProgress: (e: ProgressEvent) => void): Promise<{ name: string; size: number }> {
+  const root = storageRoot();
+  const { name, reuse } = storedName(fileName, ipa.length, await listStoredIpas());
+  if (reuse) return { name, size: ipa.length };
+  const { op, done } = engine.operation(onProgress);
+  try {
+    const body = ipa.slice();
+    const r = await engine.call(
+      "davSend",
+      { method: "PUT", url: fileUrl(root, name), headers: [...storageHeaders(storageSetting()), ["Content-Type", "application/octet-stream"]], body, op },
+      [body.buffer],
+    );
+    if (r.status !== 200 && r.status !== 201 && r.status !== 204) throw storageError(r.status, r.text);
+  } finally {
+    done();
+  }
+  return { name, size: ipa.length };
+}
+
+/** An IPA from the storage folder. */
+export async function readStoredIpa(name: string, onProgress: (e: ProgressEvent) => void): Promise<Uint8Array> {
+  const root = storageRoot();
+  const { op, done } = engine.operation(onProgress);
+  try {
+    return await engine.call("davGet", { url: fileUrl(root, name), headers: storageHeaders(storageSetting()), op });
+  } finally {
+    done();
+  }
+}
+
+/** Deletes an IPA from the storage folder (records pointing at it then ask for the file again). */
+export async function deleteStoredIpa(name: string): Promise<void> {
+  const r = await engine.call("davSend", { method: "DELETE", url: fileUrl(storageRoot(), name), headers: storageHeaders(storageSetting()) });
+  if (r.status !== 200 && r.status !== 204 && r.status !== 404) throw storageError(r.status, r.text);
+  for (const a of state().apps) {
+    if (a.storedIpa?.name === name) a.storedIpa = undefined;
+  }
+  await saveState();
 }
 
 /** Deletes the kept IPAs no app record points at. */
@@ -552,9 +655,22 @@ export async function pruneKeptIpas(): Promise<void> {
   await pruneIpas(new Set(ids));
 }
 
-/** The IPA kept in this browser for `a`, or null (none, or the browser cleared it). */
-async function keptBytes(a: AppRecord): Promise<Uint8Array | null> {
-  if (a.origin.kind !== "file" || !a.keptIpa) return null;
+/**
+ * The IPA kept for `a`: in the IPA storage, else in this browser; null
+ * when there's none (or it's gone: then the record stops pointing at it).
+ */
+async function keptBytes(a: AppRecord, onProgress: (e: ProgressEvent) => void = () => {}): Promise<Uint8Array | null> {
+  if (a.origin.kind !== "file") return null;
+  if (a.storedIpa && storageOn()) {
+    try {
+      return await readStoredIpa(a.storedIpa.name, onProgress);
+    } catch (e) {
+      if (!(e instanceof EngineCallError && e.code === "http_status" && /\b404\b/.test(e.message))) throw e;
+      a.storedIpa = undefined;
+      await saveState();
+    }
+  }
+  if (!a.keptIpa) return null;
   const k = await keptIpa(a.keptIpa.id);
   if (!k) {
     a.keptIpa = undefined;
@@ -562,6 +678,11 @@ async function keptBytes(a: AppRecord): Promise<Uint8Array | null> {
     return null;
   }
   return new Uint8Array(await k.file.arrayBuffer());
+}
+
+/** Whether a reinstall of `a` has its IPA without asking for the file. */
+export function hasKeptIpa(a: AppRecord): boolean {
+  return a.origin.kind !== "file" || !!a.keptIpa || (!!a.storedIpa && storageOn());
 }
 
 /** Takes `a` off the list (the app stays on the iPhone) with its kept IPA. */
@@ -657,6 +778,7 @@ async function recordInstall(
   apple: AppleRecord,
   info: IpaInfo,
   keptIpa: AppRecord["keptIpa"],
+  storedIpa: AppRecord["storedIpa"],
 ): Promise<AppRecord> {
   const s = state();
   const kept = info.bundles
@@ -685,6 +807,7 @@ async function recordInstall(
     certSerial: r.app.certSerial,
     origin,
     keptIpa,
+    storedIpa,
     icon: r.app.icon ?? previous?.icon,
     installedAt: previous?.installedAt ?? nowIso(),
     refreshedAt: nowIso(),
@@ -759,7 +882,7 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
   }
   let ipa: Uint8Array;
   if (a.origin.kind === "file") {
-    const kept = await keptBytes(a);
+    const kept = await keptBytes(a, onProgress);
     if (!kept) {
       throw new Error(`${a.name} needs a full reinstall (${r.needsReinstall}), and it came from a file: install it again from the Install page.`);
     }
@@ -777,6 +900,7 @@ export async function refreshApp(a: AppRecord, onProgress: (e: ProgressEvent) =>
       displayName: null,
       entitlements: a.entitlementChoices,
       keptIpa: a.keptIpa,
+      storedIpa: a.storedIpa,
     },
     onProgress,
     apple,
@@ -795,12 +919,14 @@ export async function reinstallApp(
   entitlements: Record<string, EntitlementChoices> | undefined,
   onProgress: (e: ProgressEvent) => void,
   file?: File,
+  onStoreError?: (e: unknown) => void,
 ): Promise<AppRecord> {
   const apple = a.appleId ? appleAccount(a.appleId) : appleForDevice(currentDevice());
   if (!apple) throw new Error(t("apps.noAppleFor", { name: a.name, email: a.appleId ?? "?" }));
   let ipa: Uint8Array;
   let origin = a.origin;
   let keptIpa: AppRecord["keptIpa"];
+  let storedIpa: AppRecord["storedIpa"];
   if (file) {
     ipa = new Uint8Array(await file.arrayBuffer());
     origin = { kind: "file", fileName: file.name };
@@ -808,8 +934,10 @@ export async function reinstallApp(
     ipa = await downloadIpa(a.origin.kind === "url" ? a.origin.url : a.origin.versionUrl, onProgress);
   } else {
     keptIpa = a.keptIpa && plain(a.keptIpa);
-    const kept = await keptBytes(a);
+    storedIpa = a.storedIpa && plain(a.storedIpa);
+    const kept = await keptBytes(a, onProgress);
     if (!kept) throw new Error(t("apps.entNeedsFile", { name: a.name }));
+    if (!a.storedIpa) storedIpa = undefined;
     ipa = kept;
   }
   const info = await inspectIpa(ipa);
@@ -828,6 +956,8 @@ export async function reinstallApp(
       entitlements,
       keepFile: file,
       keptIpa,
+      storedIpa,
+      onStoreError,
     },
     onProgress,
     apple,

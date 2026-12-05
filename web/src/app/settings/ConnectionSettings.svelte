@@ -5,6 +5,7 @@
   import { engine } from "../../engine-client";
   import type { RelayStatus } from "../../engine-client/protocol";
   import { t } from "../../lib/i18n";
+  import { linkTurnsStorageOn } from "../../lib/ipa-storage";
   import { parseRelayLink } from "../../lib/relay-rtc";
   import { app, saveState } from "../../state/app-state.svelte";
   import { applyConnection } from "../actions";
@@ -45,6 +46,8 @@
     if (!openedLink || !conn || conn.wispUrl === openedLink) return;
     conn.mode = "wisp";
     conn.wispUrl = openedLink;
+    // A relay that keeps IPAs (store=relay): the page keeps them there.
+    if (linkTurnsStorageOn(openedLink) && app.state) app.state.storage = { kind: "relay" };
     void changed();
   });
 </script>

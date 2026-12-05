@@ -4,6 +4,7 @@
   import { EngineCallError, errorText } from "../engine-client";
   import type { AppleCertificate, EntitlementChoices, IpaInfo, ProgressEvent } from "../engine-client/protocol";
   import ProgressView from "../lib/ProgressView.svelte";
+  import type { DavEntry } from "../lib/ipa-storage";
   import { cleanChoices, plannedAppIds, type ExtensionMode } from "../lib/entitlement-plan";
   import { t, type I18nKey } from "../lib/i18n";
   import { asIsCheck, keepIdsReason } from "../lib/own-build";
@@ -14,11 +15,15 @@
     appleForDevice,
     connectionReady,
     currentDevice,
+    deleteStoredIpa,
     downloadIpa,
     inspectIpa,
     installAsIs,
     installIpa,
+    listStoredIpas,
     previousInstall,
+    readStoredIpa,
+    storageOn,
     teamAppIds,
   } from "./actions";
   import Entitlements from "./Entitlements.svelte";
@@ -54,6 +59,68 @@
   let failure = $state<string | null>(null);
   let done = $state<AppRecord | null>(null);
   let certChoice = $state<AppleCertificate[] | null>(null);
+  /** The IPA came from the IPA storage: the record points at it, nothing is saved again. */
+  let fromStorage = $state<{ name: string; size: number } | null>(null);
+  /** What became of saving the picked file to the IPA storage. */
+  let storeNote = $state<{ ok: boolean; text: string } | null>(null);
+
+  /** The IPAs in the IPA storage (lib/ipa-storage.ts); null until read. */
+  let library = $state<DavEntry[] | null>(null);
+  let libraryBusy = $state(false);
+  let libraryError = $state<string | null>(null);
+
+  async function loadLibrary() {
+    libraryBusy = true;
+    libraryError = null;
+    try {
+      library = await listStoredIpas();
+    } catch (e) {
+      libraryError = errorText(e);
+    } finally {
+      libraryBusy = false;
+    }
+  }
+
+  // Read once when the page opens, if there is a storage and a connection.
+  if (app.state && storageOn() && connectionReady()) void loadLibrary();
+
+  /** Its size, and the day it was saved. */
+  function entryMeta(entry: DavEntry): string {
+    const size = entry.size >= 1e6 ? `${(entry.size / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(entry.size / 1e3))} KB`;
+    const when = entry.modified ? Date.parse(entry.modified) : NaN;
+    return Number.isNaN(when) ? size : `${size} · ${new Date(when).toLocaleDateString()}`;
+  }
+
+  async function useStored(entry: DavEntry) {
+    busy = true;
+    progress = null;
+    failure = null;
+    try {
+      const b = await readStoredIpa(entry.name, (e) => (progress = e));
+      picked = null;
+      await load(b, { kind: "file", fileName: entry.name });
+      fromStorage = { name: entry.name, size: b.length };
+    } catch (e) {
+      failure = errorText(e);
+    } finally {
+      busy = false;
+      progress = null;
+    }
+  }
+
+  async function deleteStored(entry: DavEntry) {
+    if (!confirm(t("install.library.deleteConfirm", { name: entry.name }))) return;
+    libraryBusy = true;
+    try {
+      await deleteStoredIpa(entry.name);
+      if (fromStorage?.name === entry.name) fromStorage = null;
+      library = await listStoredIpas();
+    } catch (e) {
+      libraryError = errorText(e);
+    } finally {
+      libraryBusy = false;
+    }
+  }
 
   const s = $derived(app.state);
   const device = $derived(s ? currentDevice() : null);
@@ -101,6 +168,8 @@
   async function load(b: Uint8Array, o: IpaOrigin) {
     failure = null;
     done = null;
+    storeNote = null;
+    fromStorage = null;
     info = null;
     bytes = b;
     size = b.length;
@@ -179,9 +248,15 @@
           entitlements: cleanChoices(choices, planned),
           revokeSerial,
           keepFile: origin.kind === "file" ? (picked ?? undefined) : undefined,
+          storedIpa: origin.kind === "file" ? (fromStorage ?? undefined) : undefined,
+          onStoreError: (e) => (storeNote = { ok: false, text: t("install.storeFailed", { error: errorText(e) }) }),
         },
         (e) => (progress = e),
       );
+      if (done.storedIpa && !fromStorage) {
+        storeNote = { ok: true, text: t("install.stored", { name: done.storedIpa.name }) };
+        if (library) void loadLibrary();
+      }
       bytes = null;
       info = null;
     } catch (e) {
@@ -218,6 +293,40 @@
     </form>
     {#if busy && !info}
       <ProgressView event={progress} />
+    {/if}
+    {#if s && storageOn()}
+      <div class="library">
+        <div class="library-head">
+          <span class="library-title">{t("install.library.title")}</span>
+          <button class="button secondary small" type="button" disabled={busy || libraryBusy || !connectionReady()} onclick={loadLibrary}>
+            {t("install.library.refresh")}
+          </button>
+        </div>
+        {#if libraryBusy && !library}
+          <p class="muted small">{t("install.library.loading")}</p>
+        {:else if libraryError}
+          <p class="bad small">{libraryError}</p>
+        {:else if library && !library.length}
+          <p class="muted small">{t("install.library.empty")}</p>
+        {:else if library}
+          <ul class="library-list">
+            {#each library as entry (entry.name)}
+              <li>
+                <div class="library-meta">
+                  <span class="library-name">{entry.name}</span>
+                  <span class="muted small">{entryMeta(entry)}</span>
+                </div>
+                <button class="button secondary small" type="button" disabled={busy || libraryBusy} onclick={() => useStored(entry)}>
+                  {t("install.library.use")}
+                </button>
+                <button class="button secondary small danger" type="button" disabled={busy || libraryBusy} onclick={() => deleteStored(entry)}>
+                  {t("install.library.delete")}
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
     {/if}
   </section>
 
@@ -339,12 +448,66 @@
           {/each}
         </ul>
       {/if}
+      {#if storeNote}<p class:ok={storeNote.ok} class:warn={!storeNote.ok} class="small">{storeNote.text}</p>{/if}
       <a class="button" href={href("apps")}>{t("install.toApps")}</a>
     </section>
   {/if}
 </div>
 
 <style>
+  .library {
+    display: grid;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--separator);
+  }
+
+  .library-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .library-title {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  .library-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 6px;
+  }
+
+  .library-list li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .library-meta {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .library-name {
+    overflow-wrap: anywhere;
+  }
+
+  .library .button.small {
+    min-height: 36px;
+    padding: 0 12px;
+    flex: none;
+  }
+
+  .library .button.danger {
+    color: var(--danger);
+  }
+
   .page-install {
     display: grid;
     gap: 16px;

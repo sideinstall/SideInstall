@@ -21,6 +21,14 @@ describe("relay-command", () => {
     );
   });
 
+  it("keeps IPAs only for a relay that installs", () => {
+    expect(relayArgs("sign", "self", true)).toEqual(["--in", "self", "--store", "~/Sideinstall"]);
+    expect(relayArgs("pair", "lan", true)).toEqual(["--out", "pair"]);
+    expect(unixCommand("https://example.github.io", "sign", "lan", "none", true)).toBe(
+      "curl -fsSL https://example.github.io/relay.sh | sh -s -- --store ~/Sideinstall",
+    );
+  });
+
   it("names the Windows program", () => {
     expect(windowsAsset("sign")).toMatch(/wispproxy-lite-windows-x86_64\.exe$/);
     expect(windowsAsset("pair")).toMatch(/wispproxy-lite-windows-x86_64-pair\.exe$/);
@@ -33,5 +41,9 @@ describe("relay-command", () => {
     expect(out).toContain("let chosenInbound = Inbound.thisDevice\n");
     expect(out).toContain("let chosenICE: ICEMode? = nil");
     expect(swiftWithSettings("old file", "pair", "self")).toBe("old file");
+    const storing = "let chosenOutbound = Outbound.sign\nlet chosenStorage: Bool? = nil\n";
+    expect(swiftWithSettings(storing, "sign", "lan")).toContain("let chosenStorage: Bool? = true\n");
+    expect(swiftWithSettings(storing, "sign", "lan", false)).toContain("let chosenStorage: Bool? = false\n");
+    expect(swiftWithSettings(storing, "pair", "lan", true)).toContain("let chosenStorage: Bool? = false\n");
   });
 });

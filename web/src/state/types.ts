@@ -7,6 +7,7 @@
 // shapes. Add fields freely; renaming or removing one needs a migration in
 // state/store.ts.
 
+import type { StorageSetting } from "../lib/ipa-storage";
 import type { SettingsV1 } from "./settings";
 
 export type ConnectionMode = "wisp" | "tailscale";
@@ -147,6 +148,11 @@ export interface AppRecord {
    * state/ipa-store.ts) so a reinstall doesn't ask for the file again.
    */
   keptIpa?: { id: string; size: number };
+  /**
+   * Its IPA in the IPA storage (lib/ipa-storage.ts): the file's name in
+   * the folder, and its bytes. A reinstall takes it from there.
+   */
+  storedIpa?: { name: string; size: number };
   /** Small PNG as a data: URL. */
   icon?: string;
   installedAt: string;
@@ -186,4 +192,6 @@ export interface StateV1 {
     /** Days before expiry for the .ics alarm. */
     daysBefore: number;
   };
+  /** Where IPAs are kept to reinstall apps (lib/ipa-storage.ts); none: off. */
+  storage?: StorageSetting;
 }

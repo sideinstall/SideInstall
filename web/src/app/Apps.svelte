@@ -15,6 +15,7 @@
     currentDevice,
     daysLeft,
     forgetApp,
+    hasKeptIpa,
     refreshApp,
     reinstallApp,
   } from "./actions";
@@ -83,9 +84,13 @@
     busy = key;
     progress = null;
     try {
-      const r = await reinstallApp(a, cleanChoices(drafts[key], ids), (e) => (progress = e), picked);
+      let storeError: string | null = null;
+      const r = await reinstallApp(a, cleanChoices(drafts[key], ids), (e) => (progress = e), picked, (e) => (storeError = errorText(e)));
       drafts[r.bundleId] = JSON.parse(JSON.stringify(r.entitlementChoices ?? {}));
-      messages[r.bundleId] = { ok: true, text: t("apps.entApplied") };
+      messages[r.bundleId] = {
+        ok: true,
+        text: storeError ? `${t("apps.entApplied")} ${t("install.storeFailed", { error: storeError })}` : t("apps.entApplied"),
+      };
     } catch (e) {
       messages[key] = { ok: false, text: errorText(e) };
     } finally {
@@ -159,6 +164,7 @@
             {#if a.origin.kind === "device"}<span class="muted">{t("apps.foundNote")}</span>{/if}
             {#if a.asIs}<span class="muted">{t("apps.asIs")}</span>{/if}
             {#if a.keptIpa && a.origin.kind === "file"}<span class="muted">{t("apps.keptIpa", { size: megabytes(a.keptIpa.size) })}</span>{/if}
+            {#if a.storedIpa && a.origin.kind === "file"}<span class="muted">{t("apps.storedIpa", { name: a.storedIpa.name })}</span>{/if}
             <span class:warn={daysLeft(a.expires) <= 2} class:bad={daysLeft(a.expires) < 0}>{expiryText(a.expires)}</span>
             {#if busy === a.bundleId}
               <ProgressView event={progress} />
@@ -204,7 +210,7 @@
                 {#if !sameChoices(drafts[a.bundleId], a.entitlementChoices, ids)}
                   <p class="muted small">{t("apps.entApplyHint")}</p>
                   <div class="actions">
-                    {#if a.origin.kind === "file" && !a.keptIpa}
+                    {#if !hasKeptIpa(a)}
                       <label class="button small file-button" class:disabled={!ready || busy !== null}>
                         {t("apps.entApplyFile")}
                         <input

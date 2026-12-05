@@ -11,6 +11,8 @@ import init, {
   appleSignOut,
   appleTeams,
   fetchBytes,
+  davGet,
+  davSend,
   fetchText,
   findPairingPort,
   generateTestPairingFile,
@@ -730,6 +732,13 @@ async function handle(req: EngineRequest): Promise<unknown> {
       return JSON.parse(entitlementView(JSON.stringify(req.params)));
     case "fetchBytes":
       return fetchBytes(dialer(), req.params.url, progress(req.params.op));
+    case "davSend": {
+      const p = req.params;
+      const out = await davSend(dialer(), p.method, p.url, JSON.stringify(p.headers), p.body ?? new Uint8Array(), progress(p.op ?? ""));
+      return JSON.parse(out);
+    }
+    case "davGet":
+      return davGet(dialer(), req.params.url, JSON.stringify(req.params.headers), progress(req.params.op ?? ""));
     case "fetchText":
       return fetchText(dialer(), req.params.url);
     case "installApp": {

@@ -311,6 +311,72 @@ pub async fn http_debug(
     .to_string())
 }
 
+/// IPA storage (WebDAV): one request through `dialer`. `headers` is JSON
+/// `[[name, value], …]`. A body is written in pieces with progress JSON
+/// `{stage:"store", done, total}`. Resolves with JSON `{status, headers,
+/// text}`: the answer's body as UTF-8 (a PROPFIND's XML; at most 8 MiB).
+#[wasm_bindgen(js_name = davSend)]
+pub async fn dav_send(
+    dialer: JsDialer,
+    method: String,
+    url: String,
+    headers: String,
+    body: Vec<u8>,
+    on_progress: Function,
+) -> Result<String, JsValue> {
+    let headers: Vec<(String, String)> =
+        serde_json::from_str(&headers).map_err(|e| step_error("storage", "bad_headers", e))?;
+    let http = http_client(dialer).with_max_body(8 << 20);
+    let req = siw_http::Request { method, url, headers, body: vec![] };
+    let resp = if body.is_empty() {
+        http.send(req).await
+    } else {
+        let mut last_report = 0u64;
+        http.upload(req, &body, &mut |done, total| {
+            if done - last_report >= 512 * 1024 || done == total {
+                last_report = done;
+                emit(&on_progress, json!({ "stage": "store", "done": done, "total": total }));
+            }
+        })
+        .await
+    }
+    .map_err(|e| step_error("storage", "failed", e))?;
+    Ok(json!({
+        "status": resp.status,
+        "headers": resp.headers,
+        "text": String::from_utf8_lossy(&resp.body),
+    })
+    .to_string())
+}
+
+/// IPA storage (WebDAV): GET a file into memory through `dialer`, with
+/// progress JSON `{stage:"download", done, total}`. Fails with kind
+/// `http_status` (detail `HTTP <status>`) unless it is 2xx.
+#[wasm_bindgen(js_name = davGet)]
+pub async fn dav_get(dialer: JsDialer, url: String, headers: String, on_progress: Function) -> Result<Vec<u8>, JsValue> {
+    let headers: Vec<(String, String)> =
+        serde_json::from_str(&headers).map_err(|e| step_error("storage", "bad_headers", e))?;
+    let http = http_client(dialer);
+    let mut out = Vec::new();
+    let req = siw_http::Request { method: "GET".into(), url, headers, body: vec![] };
+    let mut last_report = 0u64;
+    let resp = http
+        .download(req, &mut |chunk, done, total| {
+            out.extend_from_slice(chunk);
+            if done - last_report >= 512 * 1024 || Some(done) == total {
+                last_report = done;
+                emit(&on_progress, json!({ "stage": "download", "done": done, "total": total }));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| step_error("storage", "failed", e))?;
+    if !(200..300).contains(&resp.status) {
+        return Err(step_error("storage", "http_status", format!("HTTP {}", resp.status)));
+    }
+    Ok(out)
+}
+
 #[wasm_bindgen(js_name = fetchText)]
 pub async fn fetch_text(internet: JsDialer, url: String) -> Result<String, JsValue> {
     let http = http_client(internet);

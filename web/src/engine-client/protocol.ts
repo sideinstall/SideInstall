@@ -84,6 +84,10 @@ export type EngineRequest = { id: number } & (
   | { method: "entitlementTable"; params: EntitlementTableRequest }
   | { method: "entitlementView"; params: EntitlementViewRequest }
   | { method: "fetchBytes"; params: { url: string; op: string } }
+  /** IPA storage (WebDAV): one request; a body is sent in pieces with "store" progress. */
+  | { method: "davSend"; params: { method: string; url: string; headers: [string, string][]; body?: Uint8Array; op?: string } }
+  /** IPA storage (WebDAV): GET a file, with "download" progress; fails with code http_status unless 2xx. */
+  | { method: "davGet"; params: { url: string; headers: [string, string][]; op?: string } }
   | { method: "fetchText"; params: { url: string } }
   | { method: "installApp"; params: { target: DeviceTarget; ipa: Uint8Array; request: InstallRequest; op: string } }
   /** Uploads and installs an IPA as it is, signed by its developer (no Apple ID). */
@@ -561,6 +565,8 @@ export interface RelayStatus {
   exit?: { kind: string; node?: string; online?: boolean };
   /** This session's two ends: the relay's address it came in on, and the page's. */
   session?: { relay_ip?: string; peer_ip?: string };
+  /** It keeps IPAs for the page (lib/ipa-storage.ts, the relay's --store). */
+  storage?: boolean;
 }
 
 export interface NetworkPeer {
@@ -624,6 +630,8 @@ export interface EngineResults {
   entitlementTable: { id: string; rows: EntitlementRow[] }[];
   entitlementView: { id: string; rows: SeenEntitlement[] }[];
   fetchBytes: Uint8Array;
+  davSend: { status: number; headers: [string, string][]; text: string };
+  davGet: Uint8Array;
   fetchText: string;
   installApp: InstallResult;
   installAsIs: null;

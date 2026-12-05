@@ -15,11 +15,18 @@ export type RelayTarget = "self" | "lan";
  */
 export type Keepalive = "ish" | "none";
 
-/** The command-line options for a choice; none for the defaults (sign, lan). */
-export function relayArgs(purpose: RelayPurpose, target: RelayTarget): string[] {
+/** Where a computer's relay keeps the page's IPAs (wispproxy --store; lib/ipa-storage.ts). */
+export const STORE_DIR = "~/Sideinstall";
+
+/**
+ * The command-line options for a choice; none for the defaults (sign, lan,
+ * no IPA storage). A relay that only pairs keeps no IPAs.
+ */
+export function relayArgs(purpose: RelayPurpose, target: RelayTarget, store = false): string[] {
   const args: string[] = [];
   if (purpose === "pair") args.push("--out", "pair");
   if (target === "self") args.push("--in", "self");
+  if (store && purpose === "sign") args.push("--store", STORE_DIR);
   return args;
 }
 
@@ -30,8 +37,14 @@ export function relayArgs(purpose: RelayPurpose, target: RelayTarget): string[] 
  * device itself without one (a Mac, or iSH beside Safari on an iPad) curl
  * or else wget.
  */
-export function unixCommand(site: string, purpose: RelayPurpose, target: RelayTarget, keepalive: Keepalive = "none"): string {
-  const args = relayArgs(purpose, target);
+export function unixCommand(
+  site: string,
+  purpose: RelayPurpose,
+  target: RelayTarget,
+  keepalive: Keepalive = "none",
+  store = false,
+): string {
+  const args = relayArgs(purpose, target, store);
   if (keepalive !== "none") args.push("--keepalive", keepalive);
   const url = `${site}/relay.sh`;
   const fetch =
@@ -46,9 +59,14 @@ export function windowsAsset(purpose: RelayPurpose): string {
   return `${RELEASES}/wispproxy-lite-windows-x86_64${purpose === "pair" ? "-pair" : ""}.exe`;
 }
 
-/** The Swift relay's source with its first two settings set to the choice; the source as it is if they aren't there. */
-export function swiftWithSettings(source: string, purpose: RelayPurpose, target: RelayTarget): string {
+/**
+ * The Swift relay's source with its settings set to the choice (what it
+ * does, whom it serves, whether it keeps IPAs); the source as it is where
+ * a setting isn't there.
+ */
+export function swiftWithSettings(source: string, purpose: RelayPurpose, target: RelayTarget, store = true): string {
   return source
     .replace(/^let chosenOutbound = Outbound\.\w+$/m, `let chosenOutbound = Outbound.${purpose}`)
-    .replace(/^let chosenInbound = Inbound\.[^\n]*$/m, `let chosenInbound = Inbound.${target === "self" ? "thisDevice" : "lan"}`);
+    .replace(/^let chosenInbound = Inbound\.[^\n]*$/m, `let chosenInbound = Inbound.${target === "self" ? "thisDevice" : "lan"}`)
+    .replace(/^let chosenStorage: Bool\? = [^\n]*$/m, `let chosenStorage: Bool? = ${store && purpose === "sign"}`);
 }

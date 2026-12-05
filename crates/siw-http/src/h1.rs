@@ -130,6 +130,13 @@ pub(crate) fn parse_head(bytes: &[u8]) -> Result<Head, Error> {
 /// their order and spelling, then Content-Length and `Connection: close`
 /// unless the caller set them. A new connection serves each request.
 pub(crate) fn request_bytes(method: &str, url: &Url, headers: &[(String, String)], body: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut out = request_head(method, url, headers, body.len())?;
+    out.extend_from_slice(body);
+    Ok(out)
+}
+
+/// [`request_bytes`]' head alone, for a body of `body_len` bytes sent after it.
+pub(crate) fn request_head(method: &str, url: &Url, headers: &[(String, String)], body_len: usize) -> Result<Vec<u8>, Error> {
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(Error::Url(format!("bad method: {method}")));
     }
@@ -151,16 +158,14 @@ pub(crate) fn request_bytes(method: &str, url: &Url, headers: &[(String, String)
         }
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
-        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    if body_len > 0 || matches!(method, "POST" | "PUT" | "PATCH") {
+        head.push_str(&format!("Content-Length: {body_len}\r\n"));
     }
     if !has("Connection") {
         head.push_str("Connection: close\r\n");
     }
     head.push_str("\r\n");
-    let mut out = head.into_bytes();
-    out.extend_from_slice(body);
-    Ok(out)
+    Ok(head.into_bytes())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

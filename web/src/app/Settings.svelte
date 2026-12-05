@@ -17,6 +17,7 @@
   import ConnectionSettings from "./settings/ConnectionSettings.svelte";
   import DataSettings from "./settings/DataSettings.svelte";
   import NetDebug from "./settings/NetDebug.svelte";
+  import StorageSettings from "./settings/StorageSettings.svelte";
 
   // Saved as typed (the store autosaves), like iOS Settings. Consumers check
   // the values again before use.
@@ -28,6 +29,7 @@
 
 <div class="settings">
   <ConnectionSettings />
+  <StorageSettings />
   <section class="card moved">
     <h2>{t("apple.title")}</h2>
     <p class="muted">{t("apple.moved")} <a href={`${href("devices")}?apple`}>{t("apple.goDevices")}</a></p>

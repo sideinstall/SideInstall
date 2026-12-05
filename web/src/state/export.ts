@@ -289,6 +289,8 @@ export function mergeStates(current: StateV1, incoming: StateV1): { state: State
     currentAppleId: current.currentAppleId ?? incoming.currentAppleId ?? appleAccounts[0]?.email ?? null,
     apps: apps.items,
     sources: sources.items,
+    // Where IPAs are kept: the file's, when none is set here.
+    storage: current.storage && current.storage.kind !== "off" ? current.storage : (incoming.storage ?? current.storage),
   };
   return {
     state,
